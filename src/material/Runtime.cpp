@@ -372,6 +372,8 @@ RuntimeMaterial evaluateEnginePartTriMeshMaterial(
     result.useEnvironmentMap=triMeshRenderPathUsesEnvironmentMap(selection.path);
     auto hardware=inputs.engineHardware;
     result.engineHardware=selectK2HardwareCapabilities(hardware);
+    if(game==EngineMaterialGame::Kotor1)
+        result.engineHardware.atiFragmentShaders=hardware.k1AtiEnvironment;
     result.engineAtiValidation=result.engineHardware.atiValidation;
     result.engineMaterialEnableBumpyShiny=inputs.enableBumpyShiny;
     result.engineSkinBumpTangent=selection.bumpMap && selection.tangentBases;

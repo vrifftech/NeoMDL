@@ -4027,7 +4027,12 @@ private:
         auto* box=new wxBoxSizer(wxVERTICAL);
         box->Add(new wxStaticText(&dialog,wxID_ANY,
             "Hardware emulation applies to all tabs and newly opened models. Changes reload preview textures."),0,wxALL,10);
-        auto* ati=new wxCheckBox(&dialog,wxID_ANY,"Use ATI fragment shaders (engine capability setting)");
+        box->Add(new wxStaticText(&dialog,wxID_ANY,"K1 reflection profile"),0,wxLEFT|wxRIGHT|wxTOP,10);
+        wxArrayString k1Profiles;k1Profiles.Add("NVIDIA");k1Profiles.Add("ATI");
+        auto* k1Profile=new wxChoice(&dialog,wxID_ANY,wxDefaultPosition,wxDefaultSize,k1Profiles);
+        k1Profile->SetSelection(options_.engineHardware.k1AtiEnvironment?1:0);
+        box->Add(k1Profile,0,wxALL,10);
+        auto* ati=new wxCheckBox(&dialog,wxID_ANY,"ATI shader validation (shared capability setting)");
         ati->SetValue((options_.engineHardware.useAtiFragmentShaders&1)!=0);box->Add(ati,0,wxEXPAND|wxALL,10);
         auto* skinVp=new wxCheckBox(&dialog,wxID_ANY,"Use engine skin vertex programs when available");
         skinVp->SetValue(options_.engineUseVertexPrograms);box->Add(skinVp,0,wxEXPAND|wxALL,10);
@@ -4035,7 +4040,7 @@ private:
         auto* nv=new wxCheckBox(&dialog,wxID_ANY,"Captured NV register-combiner and texture-shader capabilities");
         nv->SetValue((options_.engineHardware.existingExtensions&nvBits)==nvBits);box->Add(nv,0,wxEXPAND|wxALL,10);
         box->Add(new wxStaticText(&dialog,wxID_ANY,
-            "ATI selection also affects ARB hardware.\n"
+            "K1 reflection blending is selected separately above.\n"
             "Changing these inputs starts a new graphics context state."),0,wxLEFT|wxRIGHT|wxBOTTOM,10);
         auto* newSorting=new wxCheckBox(&dialog,wxID_ANY,"Gob newSorting: apply transparency ordering before classification");
         newSorting->SetValue(options_.gobNewSorting);box->Add(newSorting,0,wxEXPAND|wxALL,10);
@@ -4047,6 +4052,7 @@ private:
         box->Add(dialog.CreateButtonSizer(wxOK|wxCANCEL),0,wxEXPAND|wxALL,10);dialog.SetSizerAndFit(box);
         if(dialog.ShowModal()!=wxID_OK)return;
         const auto previous=options_;
+        options_.engineHardware.k1AtiEnvironment=k1Profile->GetSelection()==1;
         options_.engineHardware.useAtiFragmentShaders=ati->GetValue();
         options_.engineUseVertexPrograms=skinVp->GetValue();
         options_.engineHardware.existingExtensions&=~nvBits;
