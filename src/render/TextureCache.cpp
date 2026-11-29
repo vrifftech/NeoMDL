@@ -219,11 +219,9 @@ GpuTexture TextureCache::uploadProcessed(const neoshared::texture::TextureData& 
     };
     try {
         if(cube)for(unsigned face=0;face<6u;++face) {
-            // CreateProcessedCubeTexture advances compressed face spans even
-            // with mipmap 0. Its raw branch omits that advance and repeats the
-            // first face for all six targets.
-            const auto& surface=!mipmap&&payload.compression==neoshared::texture::ProcessedCompressionCodec::None?
-                payload.surfaces.front():payload.surfaces[face];
+            // CreateProcessedCubeTexture advances to the next face only in
+            // its mipmapped branch, for both raw and compressed payloads.
+            const auto& surface=mipmap?payload.surfaces[face]:payload.surfaces.front();
             uploadSurface(surface,0x8515u+face);
         }
         else uploadSurface(firstSurface,g::Texture2D);
