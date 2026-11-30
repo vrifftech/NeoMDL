@@ -23,6 +23,24 @@ Path selectedPath(const MeshDrawParameters& p) {
         p.material.engineSkinBumpTangent&&(!p.material.engineHardware.nv1xLevelShaders||p.material.engineAtiValidation)
         ?Path::BumpmapFallback:Path::Flat;
 }
+Path unwrappedPath(Path path) {
+    switch(path) {
+    case Path::FlatVP:return Path::Flat;
+    case Path::LightmappedVP:return Path::LightMapped;
+    case Path::EnvironmentMappedVP:return Path::EnvironmentMapped;
+    case Path::EMLMVP:return Path::EMLM;
+    default:return path;
+    }
+}
+std::string_view ordinaryVertexProgram(Path path) {
+    switch(path) {
+    case Path::FlatVP:
+    case Path::LightmappedVP:return k1_programs::Standard;
+    case Path::EnvironmentMappedVP:return k1_programs::standardEnvironmentVertex(false);
+    case Path::EMLMVP:return k1_programs::standardEnvironmentVertex(true);
+    default:return {};
+    }
+}
 #define K1_FIXED_GL(X) \
  X(g::Boolean,IsTexture,(g::UInt)) \
  X(void,DeleteTextures,(g::Size,const g::UInt*)) \
@@ -204,7 +222,11 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
     auto& i=*impl_;
     if(!i.ready){if(!i.loader||!i.x.load(i.loader,error)||!i.fixed.load(i.loader,error))return false;
     i.ready=true;}
-    switch(selectedPath(p)) {
+    const auto path=selectedPath(p);
+    const auto vertex=ordinaryVertexProgram(path);
+    if(!vertex.empty() && !i.program(a,VP,i.lightProgram(vertex,p.lights.data(),
+        std::min(p.lightCount,p.lights.size())),error))return false;
+    switch(unwrappedPath(path)) {
     case Path::LightMapped: return i.program(a,FP,fixedFogFragment(FixedFragment::Lightmap,p.fog.mode),error)!=0;
     case Path::EnvironmentMapped: return i.program(a,FP,environmentFragment(p,false),error)!=0;
     case Path::EMLM:return i.program(a,FP,environmentFragment(p,true),error)!=0;
@@ -282,10 +304,42 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
         for(const auto& batch:batches){a.DrawElements(modes[batch.primitive],static_cast<g::Size>(batch.indexCount),g::UnsignedInt,reinterpret_cast<const void*>(batch.firstIndex*sizeof(std::uint32_t)));++calls;}
     };
     const auto texgen=[&](unsigned unit,bool reflection=false){a.ActiveTexture(g::Texture0+unit);for(unsigned k=0;k<(p.environmentCube||reflection?3u:2u);++k){f.TexGeni(0x2000+k,0x2500,p.environmentCube||reflection?0x8512:0x2402);a.Enable(0x0c60+k);}if(p.environmentCube){auto rotation=p.worldFromEye;rotation.values[12]=rotation.values[13]=rotation.values[14]=0;x.MatrixMode(0x1702);f.MultMatrixf(rotation.values.data());x.MatrixMode(ModelView);}a.ActiveTexture(g::Texture0);};
+    std::array<std::array<float,4>,96> constants{};
+    constants[15]={{1,1,1,0}};constants[16]={{0,2,3,1}};constants[89]={{0,0,0,1}};
+    for(unsigned row=0;row<3;++row)constants[92-row]={{p.worldFromEye.values[row],p.worldFromEye.values[4+row],p.worldFromEye.values[8+row],p.worldFromEye.values[12+row]}};
+    for(unsigned row=0;row<3;++row)constants[93+row]=p.enginePartMaterial->vertex[row];
+    const auto setLights=[&](const PreviewLight* lights,std::size_t lightCount) {
+        for(unsigned n=0;n<lightCount;++n) {
+            const auto& light=lights[n];const auto slot=LightParameterSlots[n];auto& pos=constants[slot];
+            for(unsigned row=0;row<3;++row)pos[row]=p.worldFromEye.values[row]*light.position[0]+
+                p.worldFromEye.values[4+row]*light.position[1]+p.worldFromEye.values[8+row]*light.position[2]+
+                p.worldFromEye.values[12+row]*light.position[3];
+            pos[3]=light.position[3];
+            constants[slot+1]={{light.attenuation[0],light.attenuation[1],light.attenuation[2],0}};
+            constants[slot+2]={{light.ambient[0],light.ambient[1],light.ambient[2],1}};
+            constants[slot+3]={{light.diffuse[0],light.diffuse[1],light.diffuse[2],1}};
+        }
+    };
+    const auto vp=[&](std::string_view program){const auto id=i.program(a,VP,program,error);if(!id)return false;x.BindProgramARB(VP,id);i.setLocalParameters(VP,id,0,constants.data(),constants.size());a.Enable(VP);return true;};
+    const g::UInt slots[]={0,2,8,9,12,13,14};const g::Int sizes[]={3,3,2,2,3,3,3};const std::size_t offsets[]={offsetof(EngineRigidVertex,position),offsetof(EngineRigidVertex,normal),offsetof(EngineRigidVertex,uv0),offsetof(EngineRigidVertex,uv1),offsetof(EngineRigidVertex,basis4),offsetof(EngineRigidVertex,basis5),offsetof(EngineRigidVertex,basis6)};
+    const auto attributes=[&](){for(unsigned n=0;n<7;++n){a.EnableVertexAttribArray(slots[n]);a.VertexAttribPointer(slots[n],sizes[n],g::Float,0,sizeof(EngineRigidVertex),reinterpret_cast<const void*>(offsets[n]));}const float current[]={0,0,0,1};a.VertexAttrib4fv(10,current);a.VertexAttrib4fv(11,current);};
+    const auto cleanup=[&](){state.finishFragmentCommand(0,true);a.Disable(FP);x.BindProgramARB(FP,0);for(unsigned unit=0;unit<4;++unit){state.bind(unit,false,0);a.ActiveTexture(g::Texture0+unit);a.BindTexture(g::Texture2D,0);}a.ActiveTexture(g::Texture0);};
     // PartTriMesh::Mat's first Bind precedes the helper's command-specific binds.
     if(!bind(0,false,p.diffuseTexture,false))return false;
     x.TexEnvi(0x2300,0x2200,0x2100);
-    const auto path=selectedPath(p);
+    const auto selected=selectedPath(p);
+    const auto path=unwrappedPath(selected);
+    const auto vertex=ordinaryVertexProgram(selected);
+    if(!vertex.empty()) {
+        // Render*VP enables Standard/Cube, then calls the same fixed helper.
+        // Texgen and texture matrices do not replace the VP's coordinates.
+        attributes();setLights(p.lights.data(),std::min(p.lightCount,p.lights.size()));
+        if(mesh.mdxTexcoordOffsets[0]==0xffffffffu) {
+            a.DisableVertexAttribArray(8);a.VertexAttrib4fv(8,p.engineFlatCurrentTexcoord.data());
+        }
+        constants[15]={{0,0,1,0}};
+        if(!vp(i.lightProgram(vertex,p.lights.data(),std::min(p.lightCount,p.lights.size()))))return false;
+    }
     if(path==Path::LightMapped||path==Path::EnvironmentMapped||path==Path::EMLM||
        ((path==Path::LightMappedBumpSpecular||path==Path::LightMappedBumpDiffuse)&&p.skinBumpLights.empty()))
         state.fixedSecondTexture=true;
@@ -340,26 +394,6 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
         }
     }
     else {
-        std::array<std::array<float,4>,96> constants{};
-        constants[15]={{1,1,1,0}};constants[16]={{0,2,3,1}};constants[89]={{0,0,0,1}};
-        for(unsigned row=0;row<3;++row)constants[92-row]={{p.worldFromEye.values[row],p.worldFromEye.values[4+row],p.worldFromEye.values[8+row],p.worldFromEye.values[12+row]}};
-        for(unsigned row=0;row<3;++row)constants[93+row]=p.enginePartMaterial->vertex[row];
-        const auto setLights=[&](const PreviewLight* lights,std::size_t lightCount) {
-            for(unsigned n=0;n<lightCount;++n) {
-                const auto& light=lights[n];const auto slot=LightParameterSlots[n];auto& pos=constants[slot];
-                for(unsigned row=0;row<3;++row)pos[row]=p.worldFromEye.values[row]*light.position[0]+
-                    p.worldFromEye.values[4+row]*light.position[1]+p.worldFromEye.values[8+row]*light.position[2]+
-                    p.worldFromEye.values[12+row]*light.position[3];
-                pos[3]=light.position[3];
-                constants[slot+1]={{light.attenuation[0],light.attenuation[1],light.attenuation[2],0}};
-                constants[slot+2]={{light.ambient[0],light.ambient[1],light.ambient[2],1}};
-                constants[slot+3]={{light.diffuse[0],light.diffuse[1],light.diffuse[2],1}};
-            }
-        };
-        const auto vp=[&](std::string_view program){const auto id=i.program(a,VP,program,error);if(!id)return false;x.BindProgramARB(VP,id);i.setLocalParameters(VP,id,0,constants.data(),constants.size());a.Enable(VP);return true;};
-        const g::UInt slots[]={0,2,8,9,12,13,14};const g::Int sizes[]={3,3,2,2,3,3,3};const std::size_t offsets[]={offsetof(EngineRigidVertex,position),offsetof(EngineRigidVertex,normal),offsetof(EngineRigidVertex,uv0),offsetof(EngineRigidVertex,uv1),offsetof(EngineRigidVertex,basis4),offsetof(EngineRigidVertex,basis5),offsetof(EngineRigidVertex,basis6)};
-        const auto attributes=[&](){for(unsigned n=0;n<7;++n){a.EnableVertexAttribArray(slots[n]);a.VertexAttribPointer(slots[n],sizes[n],g::Float,0,sizeof(EngineRigidVertex),reinterpret_cast<const void*>(offsets[n]));}const float current[]={0,0,0,1};a.VertexAttrib4fv(10,current);a.VertexAttrib4fv(11,current);};
-        const auto cleanup=[&](){state.finishFragmentCommand(0,true);a.Disable(FP);x.BindProgramARB(FP,0);for(unsigned unit=0;unit<4;++unit){state.bind(unit,false,0);a.ActiveTexture(g::Texture0+unit);a.BindTexture(g::Texture2D,0);}a.ActiveTexture(g::Texture0);};
         if(path==Path::EMBM){
             setLights(p.lights.data(),std::min(p.lightCount,p.lights.size()));
             attributes();a.Enable(g::Blend);a.Disable(g::AlphaTest);a.Disable(Fog);blend(g::One,g::Zero);

@@ -1,4 +1,6 @@
 #pragma once
+#include <array>
+#include <string>
 // K1 Desktop i386 engine rigid vertex programs. The ARB bodies also occur byte for
 // byte in the K2 Desktop packed. These rigid bodies have no existing
 // SkinMaterialPrograms definition; fragment programs and lighting snippets are
@@ -36,6 +38,34 @@ MOV   result.texcoord[2], vertex.attrib[10];
 MOV   result.texcoord[3], vertex.attrib[11];
 MOV result.color, program.local[15].wwwz;
 )ENGINE";
+// Odyssey szStandardCubeVPARB / szStandardLightmapCubeVPARB share the
+// Standard transform and lighting inputs. They replace only the environment
+// coordinate with a world-space reflection of the unnormalized rigid normal.
+inline const std::string& standardEnvironmentVertex(bool lightmap) {
+    static const std::array<std::string,2> sources=[] {
+        std::array<std::string,2> result{{Standard,Standard}};
+        for(unsigned index=0;index<result.size();++index) {
+            auto& text=result[index];
+            text.insert(text.find("ALIAS vFinalColour"),"TEMP vReg4;\n");
+            text.insert(text.find("MOV   result.texcoord[0]"),
+                "DP3 vReg0.x, vNormalWorld, -vReg10;\n"
+                "MUL vReg1, vReg0.x, vNormalWorld;\n"
+                "MUL vReg2, vReg1, program.local[16].y;\n"
+                "ADD vReg3, vReg10, vReg2;\n"
+                "DP3 vReg3.w, vReg3, vReg3;\n"
+                "RSQ vReg3.w, vReg3.w;\n"
+                "MUL vReg3, vReg3, vReg3.w;\n"
+                "DP3 vReg4.x, program.local[92], vReg3;\n"
+                "DP3 vReg4.y, program.local[91], vReg3;\n"
+                "DP3 vReg4.z, program.local[90], vReg3;\n"
+                "MOV vReg4.w, program.local[16].w;\n");
+            const auto input="vertex.attrib["+std::to_string(9+index)+"]";
+            text.replace(text.find(input),input.size(),"vReg4");
+        }
+        return result;
+    }();
+    return sources[lightmap?1:0];
+}
 // K1 source 0x488d64.
 inline constexpr char StandardFog[] = R"ENGINE(!!ARBvp1.0
 PARAM const0 = 0.0;

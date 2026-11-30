@@ -2023,17 +2023,20 @@ std::string ModelCanvas::engineExecutionReport() const {
     text+="Portable GLU: bundled byte mipmaps and perspective matrix.\n"
         "Apple framework arithmetic has not been identified as equivalent.\n\n";
     auto hardware=options_.engineHardware;
-    text+=std::string("K1 reflection profile: ")+(hardware.k1AtiEnvironment?"ATI":"NVIDIA")+"\n";
-    const auto capabilities=material::selectK2HardwareCapabilities(hardware);
+    text+=std::string("K1 material profile: ")+(hardware.k1AtiEnvironment?"ATI":"NVIDIA")+"\n";
     std::ostringstream graphics;
-    graphics<<"Engine capability snapshot: extension bits 0x"<<std::hex<<hardware.existingExtensions<<std::dec
+    graphics<<"Shared capability inputs: extension bits 0x"<<std::hex<<hardware.existingExtensions<<std::dec
         <<", useatifragmentshaders="<<hardware.useAtiFragmentShaders
         <<", usearbvertexprograms="<<hardware.useArbVertexPrograms
         <<", usevertexprograms="<<options_.engineUseVertexPrograms
-        <<", renderlevel="<<hardware.renderLevel<<"\n"
-        <<"ATI validation="<<capabilities.atiValidation
-        <<", NV1x="<<capabilities.nv1xLevelShaders<<", NV2x="<<capabilities.nv2xLevelShaders
-        <<", bump-card validation="<<capabilities.bumpMapCardValidation<<"\n";
+        <<", renderlevel="<<hardware.renderLevel<<"\n";
+    for(const auto game:{material::EngineMaterialGame::Kotor1,material::EngineMaterialGame::Kotor2}) {
+        const auto capabilities=material::selectEngineMaterialHardware(hardware,game);
+        graphics<<(game==material::EngineMaterialGame::Kotor1?"K1":"K2")
+            <<" material ATI validation="<<capabilities.atiValidation
+            <<", NV1x="<<capabilities.nv1xLevelShaders<<", NV2x="<<capabilities.nv2xLevelShaders
+            <<", bump-card validation="<<capabilities.bumpMapCardValidation<<"\n";
+    }
     text+=graphics.str();
     if(!areaScene_.empty()) {
         const auto& environment=areaScene_.environment();
