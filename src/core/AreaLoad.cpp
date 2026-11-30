@@ -315,8 +315,9 @@ AreaLoadPlan readAreaLoad(const std::string& area,const std::string& scope,
                         } else p.modelResref=resourceKey(tables.stringValue("genericdoors",byte(*data,"GenericType"),"modelname"));
                         // LoadDoorExternal does not override template OpenState.
                         p.openState=byte(*data,"OpenState");
-                        p.authoredVisualState.animation=doorOpenStateAnimation(
-                            options.game==model::GameVersion::Kotor1&&!p.visible?3u:*p.openState);
+                        const bool isStatic=byte(*data,"Static")!=0;
+                        p.authoredVisualState.animation=doorTemplateAnimation(*p.openState,p.visible,isStatic,
+                            isStatic?tables.stringValue("genericdoors",byte(*data,"GenericType"),"StaticAnim"):std::string{});
                     }
                     // K1 engine door/placeable loaders have no tweak-color producer.
                     const auto& tweakSource=templates?placement:*data;
