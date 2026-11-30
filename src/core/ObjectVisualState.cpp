@@ -179,6 +179,8 @@ OwnerVisualEffects EffectiveObjectVisualState::ownerEffects() const {
     result.distortion=distortion;result.hologram=hologram;
     result.colorShiftEnabled=colorShift.enabled;
     result.colorShift={{colorShift.color.x,colorShift.color.y,colorShift.color.z,colorShift.amount}};
+    result.perObjectIlluminationEnabled=perObjectIllumination.enabled;
+    result.perObjectIllumination={{perObjectIllumination.color.x,perObjectIllumination.color.y,perObjectIllumination.color.z}};
     result.instanceOpacity=opacity;
     result.environmentMap=environmentMap;
     return result;
@@ -196,6 +198,11 @@ bool validObjectVisualStateLayer(const ObjectVisualStateLayer& layer,std::string
     }
     if(layer.opacity&&(!std::isfinite(*layer.opacity)||*layer.opacity<0.0f||*layer.opacity>1.0f))
         return fail("Object opacity must be finite and within [0,1]");
+    if(layer.perObjectIllumination) {
+        const auto color=layer.perObjectIllumination->color;
+        if(!finite(color)||color.x<0.0f||color.x>1.0f||color.y<0.0f||color.y>1.0f||color.z<0.0f||color.z>1.0f)
+            return fail("Per-object illumination must be finite and within [0,1]");
+    }
     if(layer.textureRotationDegrees&&!std::isfinite(*layer.textureRotationDegrees))
         return fail("Texture rotation must be finite");
     if(layer.environmentMap) {
@@ -244,6 +251,7 @@ EffectiveObjectVisualState ObjectVisualStateAdapter::effective() const {
     EffectiveObjectVisualState result;
     result.animation=selectedOptional(live_.animation,authored_.animation);
     result.colorShift=selected(live_.colorShift,authored_.colorShift,ObjectColorShift{});
+    result.perObjectIllumination=selected(live_.perObjectIllumination,authored_.perObjectIllumination,ObjectIllumination{});
     result.opacity=selected(live_.opacity,authored_.opacity,1.0f);
     result.environmentMap=selected(live_.environmentMap,authored_.environmentMap,std::string{});
     result.environmentMap=resourceKeyLocal(result.environmentMap);

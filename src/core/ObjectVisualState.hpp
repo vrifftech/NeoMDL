@@ -65,6 +65,11 @@ struct ObjectColorShift {
     bool propagateToReferences{true};
 };
 
+struct ObjectIllumination {
+    bool enabled{};
+    model::Vec3 color{0.5f,0.5f,0.5f};
+};
+
 // A target route is source-emitter selective and target-owner explicit. An
 // empty emitter name reproduces a caller that addresses every target-dependent
 // emitter in the selected source owner. targetOwner is resolved every frame;
@@ -81,6 +86,7 @@ struct ObjectEmitterTargetRoute {
 struct ObjectVisualStateLayer {
     std::optional<ObjectAnimationCommand> animation;
     std::optional<ObjectColorShift> colorShift;
+    std::optional<ObjectIllumination> perObjectIllumination;
     std::optional<float> opacity;
     std::optional<std::string> environmentMap;
     std::optional<float> textureRotationDegrees;
@@ -98,6 +104,7 @@ struct ObjectVisualStateLayer {
 struct EffectiveObjectVisualState {
     std::optional<ObjectAnimationCommand> animation;
     ObjectColorShift colorShift;
+    ObjectIllumination perObjectIllumination;
     float opacity{1.0f};
     std::string environmentMap;
     float textureRotationDegrees{};
