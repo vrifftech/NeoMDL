@@ -2023,6 +2023,7 @@ std::string ModelCanvas::engineExecutionReport() const {
     text+="Portable GLU: bundled byte mipmaps and perspective matrix.\n"
         "Apple framework arithmetic has not been identified as equivalent.\n\n";
     auto hardware=options_.engineHardware;
+    text+=std::string("K1 reflection profile: ")+(hardware.k1AtiEnvironment?"ATI":"NVIDIA")+"\n";
     const auto capabilities=material::selectK2HardwareCapabilities(hardware);
     std::ostringstream graphics;
     graphics<<"Engine capability snapshot: extension bits 0x"<<std::hex<<hardware.existingExtensions<<std::dec
@@ -2150,6 +2151,7 @@ void ModelCanvas::setOptions(RenderOptions options) {
     const bool mipChanged = options_.procedureMipPath != options.procedureMipPath;
     const bool hardwareChanged=options_.engineUseVertexPrograms!=options.engineUseVertexPrograms ||
         options_.engineHardware.existingExtensions!=options.engineHardware.existingExtensions ||
+        options_.engineHardware.k1AtiEnvironment!=options.engineHardware.k1AtiEnvironment ||
         options_.engineHardware.useAtiFragmentShaders!=options.engineHardware.useAtiFragmentShaders ||
         options_.engineHardware.useArbVertexPrograms!=options.engineHardware.useArbVertexPrograms ||
         options_.engineHardware.renderLevel!=options.engineHardware.renderLevel ||

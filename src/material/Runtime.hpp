@@ -89,10 +89,12 @@ struct K2HardwareInputs {
     std::int32_t useArbVertexPrograms{1};
     std::int32_t renderLevel{2};
     std::int32_t unlockAtiSoftShadows{1};
+    // K1 reflection blending is independent of K2's ARB/ATI capability alias.
+    bool k1AtiEnvironment{false}; // default: Windows NVIDIA register-combiner blend
 };
 struct K2HardwareSelection {
     bool arbFragmentPrograms{};
-    bool atiFragmentShaders{}; // InitExtensions dispatcher, independent of useatifragmentshaders
+    bool atiFragmentShaders{}; // environment fragment dispatcher, independent of shader validation
     bool atiValidation{};
     bool bumpMapCardValidation{};
     bool nonRadeon8500Validation{};
