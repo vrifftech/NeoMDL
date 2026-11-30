@@ -746,11 +746,11 @@ bool ShaderMeshRenderer::drawPrepared(const neomdl::model::Mesh& mesh,
     }
     const bool generatedColorArray=!engineSkin&&!p.engineCpuSkin&&!p.engineOnlyGob&&p.lighting;
     // Flat::SetupArrays binds generated colors first, then SetInterleavedBuffer
-    // replaces that pointer when the animmesh MDX bitmap contains authored
+    // replaces that pointer when the MDX bitmap contains authored
     // colors (K2 Desktop 0xb2cf4/0xb2d4b, K1 ARM 0x5c9950/0x5c9990).
     // The color-array enable state is independent of this pointer selection.
-    const bool authoredAnimMeshColors=mesh.animated && (mesh.mdxBitmap&0x40u)!=0;
-    if(p.enginePrelightPool&&p.enginePrelightPool->active&&generatedColorArray&&!authoredAnimMeshColors)
+    const bool authoredMeshColors=(mesh.mdxBitmap&0x40u)!=0;
+    if(p.enginePrelightPool&&p.enginePrelightPool->active&&generatedColorArray&&!authoredMeshColors)
         for(const auto index:drawIndices)if(index>=p.enginePrelightPool->colors.size()) {
             // LightPartTriMesh allocates count+1 but does not write the extra
             // word. An actual reference to it needs captured engine memory;
@@ -791,7 +791,7 @@ bool ShaderMeshRenderer::drawPrepared(const neomdl::model::Mesh& mesh,
                     vertices[vertex].*member=proceduralUv->texcoords[vertex];
         };
         const auto applyPrelight=[&](auto& vertices) {
-            if(prelight && prelight->active && !authoredAnimMeshColors)
+            if(prelight && prelight->active && !authoredMeshColors)
                 for(std::size_t vertex=0;vertex<prelight->colors.size();++vertex)
                     for(unsigned channel=0;channel<4;++channel)
                         vertices[vertex].color[channel]=static_cast<float>(prelight->colors[vertex][channel])/255.0f;

@@ -29,6 +29,7 @@ struct PreviewLight {
     std::array<float,3> diffuse{{0.92f,0.92f,0.92f}};
     std::array<float,3> ambient{{0.22f,0.22f,0.25f}};
     std::array<float,3> attenuation{{1,0,0}};
+    std::array<float,3> specular{};
 };
 enum class PrimitiveTopology : std::uint8_t {
     Triangles,
