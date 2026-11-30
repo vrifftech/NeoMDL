@@ -51,6 +51,8 @@ struct LegacyGuard {
 const std::string& flatSkinFragment(model::FogMode);
 const std::string& fogFragment(std::string_view source,model::FogMode);
 const char* cubeEnvironmentFragment(const char* source,unsigned unit);
+enum class EnvironmentBlend { Additive, AlphaWeighted, RegisterCombiners };
+const std::string& environmentFragmentSource(bool cube,EnvironmentBlend);
 struct ProgramCache {
     g::Loader loader; LegacyApi x; bool ready{};
     std::map<std::string,g::UInt,std::less<>> programs;

@@ -38,6 +38,12 @@ const char* skinForceFragment(unsigned command,bool cube) {
     }
 }
 void enabled(g::Api& a,g::Enum cap,bool value){if(value)a.Enable(cap);else a.Disable(cap);}
+EnvironmentBlend skinEnvironmentBlend(const MeshDrawParameters& p) {
+    if(!p.material.engineHardware.atiFragmentShaders)return EnvironmentBlend::RegisterCombiners;
+    // ATI skins select the fog variant even when scene fog is disabled.
+    return p.material.engineGame==material::EngineMaterialGame::Kotor1 || p.material.engineAtiValidation
+        ?EnvironmentBlend::AlphaWeighted:EnvironmentBlend::Additive;
+}
 std::vector<PreviewLight> baseLights(const MeshDrawParameters& p,MaterialProgram program) {
     std::vector<PreviewLight> lights;
     for(std::size_t n=0;n<std::min(p.lightCount,p.lights.size());++n) {
@@ -115,7 +121,7 @@ bool SkinMaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,MaterialPro
     } else if(type==MaterialProgram::SkinFlat || type==MaterialProgram::SkinEnvironment) {
         if(!i.program(a,VP,litSkin(i,lights,type==MaterialProgram::SkinEnvironment,p.environmentCube),error))return false;
         if(type==MaterialProgram::SkinEnvironment) {
-            const auto* source=p.environmentCube?skin_programs::CubeEnvironmentFragment:skin_programs::EnvironmentFragment;
+            const auto& source=environmentFragmentSource(p.environmentCube,skinEnvironmentBlend(p));
             const auto& fragment=fogFragment(source,p.fog.mode);
             if(!i.program(a,FP,fragment,error))return false;
         } else if(p.material.engineAtiValidation && p.fog.mode!=model::FogMode::Disabled &&
@@ -302,7 +308,7 @@ bool SkinMaterialPass::draw(g::Api& a,const model::Mesh& mesh,const model::Defor
         } else if(type==MaterialProgram::SkinEnvironment) {
             if(engineFragmentDispatch)state.fixedEnvironmentMap=state.fixedSecondTexture=true;
             if(!bind(1,p.environmentCube,p.environmentTexture,true))return false;
-            const auto* source=p.environmentCube?skin_programs::CubeEnvironmentFragment:skin_programs::EnvironmentFragment;
+            const auto& source=environmentFragmentSource(p.environmentCube,skinEnvironmentBlend(p));
             state.fragmentConstants[0][3]=p.material.vertexOpacity;
             if(!fp(fogFragment(source,p.fog.mode).c_str()))return false;
         } else if(fragmentFog) {

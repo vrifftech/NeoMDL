@@ -5,6 +5,24 @@
 #include <cstring>
 #include <stdexcept>
 namespace neomdl::render::desktop_programs {
+const std::string& environmentFragmentSource(bool cube,EnvironmentBlend blend) {
+    static const auto sources=[] {
+        using namespace skin_programs;
+        std::array<std::array<std::string,2>,3> result{{
+            {{EnvironmentFragment,CubeEnvironmentFragment}},
+            {{EnvironmentFogFragment,CubeEnvironmentFogFragment}},
+            {{EnvironmentFragment,CubeEnvironmentFragment}}
+        }};
+        // Keep ATI's alpha-weighted mix; fogFragment supplies the selected fog mode.
+        const std::string fog="LRP r0.rgb, v1.r, c[1], r0;\n";
+        for(auto& source:result[1])source.erase(source.find(fog),fog.size());
+        // NVIDIA's combiner sum saturates before the final fog blend.
+        const std::string sum="MAD r0.rgb";
+        for(auto& source:result[2])source.replace(source.find(sum),sum.size(),"MAD_SAT r0.rgb");
+        return result;
+    }();
+    return sources[static_cast<std::size_t>(blend)][cube?1:0];
+}
 const char* cubeEnvironmentFragment(const char* source,unsigned unit) {
     static std::map<std::string,std::string,std::less<>> sources;
     const auto found=sources.find(std::string_view(source));

@@ -182,7 +182,12 @@ void main() {
         vColor=clamp(vec4(primary,uColor.a),0.0,1.0);
         if (uOwnerFragment==3 || uMaterialProgram==3 || uMaterialProgram==4 ||
             uDirtyCommand==47 || uDirtyCommand==48 || uDirtyCommand==71) {
-            vec3 reflection=normalize(reflect(eye.xyz,normalize(uNormalMatrix*aRawNormal)));
+            // StandardCube/StandardLightmapCube reflect about the linear,
+            // unnormalized rigid normal, just as their lighting snippets do.
+            vec3 reflectionNormal=(uOwnerFragment==0 && uDirtyCommand==0 &&
+                (uMaterialProgram==3 || uMaterialProgram==4))
+                ?engineNormal:normalize(uNormalMatrix*aRawNormal);
+            vec3 reflection=normalize(reflect(eye.xyz,reflectionNormal));
             if(uEnvironmentMode==2)vBitangent=uEyeToWorld*reflection;
             else vBitangent=vec3(reflection.xy/(2.0*length(reflection+vec3(0.0,0.0,1.0)))+vec2(0.5),0.0);
         }

@@ -112,9 +112,12 @@ const std::string& fixedFogFragment(FixedFragment fragment,model::FogMode fog) {
         fog==model::FogMode::ExponentialSquared?3u:1u;
     return sources[static_cast<std::size_t>(fragment)][mode];
 }
-const std::string& environmentFragment(bool cube,bool lightmap,model::FogMode fog) {
+const std::string& environmentFragment(const MeshDrawParameters& p,bool lightmap) {
+    if(!lightmap&&!p.material.engineHardware.atiFragmentShaders)
+        return fogFragment(environmentFragmentSource(p.environmentCube,EnvironmentBlend::RegisterCombiners),p.fog.mode);
+    const bool cube=p.environmentCube;
     return fixedFogFragment(lightmap?(cube?FixedFragment::LightmapCubeEnvironment:FixedFragment::LightmapEnvironment):
-        (cube?FixedFragment::CubeEnvironment:FixedFragment::Environment),fog);
+        (cube?FixedFragment::CubeEnvironment:FixedFragment::Environment),p.fog.mode);
 }
 const std::string& nv1xFragment(const MeshDrawParameters& p,bool environment) {
     return fixedFogFragment(environment?(p.environmentCube?FixedFragment::NvCubeEnvironment:FixedFragment::NvEnvironment):
@@ -203,8 +206,8 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
     i.ready=true;}
     switch(selectedPath(p)) {
     case Path::LightMapped: return i.program(a,FP,fixedFogFragment(FixedFragment::Lightmap,p.fog.mode),error)!=0;
-    case Path::EnvironmentMapped: return i.program(a,FP,environmentFragment(p.environmentCube,false,p.fog.mode),error)!=0;
-    case Path::EMLM:return i.program(a,FP,environmentFragment(p.environmentCube,true,p.fog.mode),error)!=0;
+    case Path::EnvironmentMapped: return i.program(a,FP,environmentFragment(p,false),error)!=0;
+    case Path::EMLM:return i.program(a,FP,environmentFragment(p,true),error)!=0;
     case Path::EMBM:
         return i.program(a,VP,litStandard(i,p),error)&&i.program(a,VP,k1_programs::Shiny,error)&&i.program(a,FP,skin_programs::ShinyFragment,error);
     case Path::LightMappedBumpSpecular:
@@ -289,7 +292,7 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
     if(path==Path::EnvironmentMapped||path==Path::EMLM)state.fixedEnvironmentMap=true;
     if(path==Path::Flat||path==Path::BumpmapFallback){if(path==Path::BumpmapFallback){a.Disable(g::AlphaTest);blend(g::One,g::Zero);}draw();}
     else if(path==Path::LightMapped){blend(g::SrcAlpha,g::OneMinusSrcAlpha);uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(fixedFogFragment(FixedFragment::Lightmap,p.fog.mode)))return false;draw();}
-    else if(path==Path::EnvironmentMapped||path==Path::EMLM){const bool lm=path==Path::EMLM;a.Disable(g::AlphaTest);if(lm)uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(lm?2:1,p.environmentCube,p.environmentTexture,true))return false;if(lm&&!bind(1,p.lightmapCube,p.lightmapTexture,true))return false;texgen(lm?2:1);state.fragmentConstants[0]={{1,1,1,p.material.environmentOpacity}};if(!fp(environmentFragment(p.environmentCube,lm,p.fog.mode)))return false;draw();}
+    else if(path==Path::EnvironmentMapped||path==Path::EMLM){const bool lm=path==Path::EMLM;a.Disable(g::AlphaTest);if(lm)uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(lm?2:1,p.environmentCube,p.environmentTexture,true))return false;if(lm&&!bind(1,p.lightmapCube,p.lightmapTexture,true))return false;texgen(lm?2:1);state.fragmentConstants[0]={{1,1,1,p.material.environmentOpacity}};if(!fp(environmentFragment(p,lm)))return false;draw();}
     else if(path==Path::NV1xEMLM){
         // Engine NV1x caller excludes owned parts, then issues26/32/21/32.
         if(p.material.engineHardware.nv1xLevelShaders&&!p.partHasOwner){

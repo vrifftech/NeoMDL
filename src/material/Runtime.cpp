@@ -107,7 +107,8 @@ K2HardwareSelection selectK2HardwareCapabilities(const K2HardwareInputs& inputs)
     };
     K2HardwareSelection result;
     result.arbFragmentPrograms=has(ArbFragmentProgram);
-    result.atiValidation=has(AtiFragmentShader) && (inputs.useAtiFragmentShaders&1)!=0;
+    result.atiFragmentShaders=has(AtiFragmentShader);
+    result.atiValidation=result.atiFragmentShaders && (inputs.useAtiFragmentShaders&1)!=0;
     result.bumpMapCardValidation=result.arbFragmentPrograms || !result.atiValidation;
     result.nonRadeon8500Validation=!result.atiValidation || has(ArbDepthTexture);
     result.multitexture=has(Multitexture);

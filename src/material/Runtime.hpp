@@ -92,6 +92,7 @@ struct K2HardwareInputs {
 };
 struct K2HardwareSelection {
     bool arbFragmentPrograms{};
+    bool atiFragmentShaders{}; // InitExtensions dispatcher, independent of useatifragmentshaders
     bool atiValidation{};
     bool bumpMapCardValidation{};
     bool nonRadeon8500Validation{};
