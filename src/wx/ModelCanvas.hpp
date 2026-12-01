@@ -64,6 +64,7 @@ struct AreaSnapSettings {float grid{},rotation{};bool walkmesh{};};
 inline constexpr std::size_t kAreaTriggerVertexLimit=255;
 enum class AreaMarkerKind {Waypoint, Sound, Camera, Entry, Item, Encounter, Store};
 struct AreaEditorMarker {std::string path;AreaMarkerKind kind;model::Vec3 position;};
+struct AreaPlacementPreview {model::Vec3 position;float heading{},footprint{};};
 wxDECLARE_EVENT(EVT_AREA_MARKER_PICKED, wxCommandEvent);
 class AreaPolygonEvent : public wxCommandEvent {
 public:
@@ -421,6 +422,7 @@ public:
     std::optional<model::Vec3> snappedAreaPoint(model::Vec3 position,bool snapZ=true) const;
     float snappedAreaHeading(float heading) const;
     void setAreaMarkers(std::vector<AreaEditorMarker> markers,std::string selected);
+    void setAreaPlacementPreview(std::optional<AreaPlacementPreview> preview);
     void setWalkmeshLayers(std::vector<WalkmeshLayer> layers);
     void configureWalkmesh(bool visible,bool xray,WalkmeshTool tool,std::string room);
     const std::set<WalkmeshFace>& selectedWalkmeshFaces() const noexcept {return walkmeshSelection_;}
@@ -834,6 +836,7 @@ private:
     AreaSnapSettings areaSnap_;
     std::vector<AreaEditorMarker> areaMarkers_;
     std::string selectedAreaMarker_;
+    std::optional<AreaPlacementPreview> placementPreview_;
     std::vector<model::Vec3> polygonPoints_;
     bool polygonVertices_{},polygonDrawing_{};
     std::optional<float> polygonPlaneZ_;
