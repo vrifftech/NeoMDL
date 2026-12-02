@@ -341,6 +341,7 @@ bool AreaObject::commitVisualState(const EffectiveObjectVisualState& previous,
     error.clear();
     effectiveVisual_=visualState_.effective();ownerVisualEffects_=effectiveVisual_.ownerEffects();
     referenceOwnerVisualEffects_=ownerVisualEffects_;
+    referenceOwnerVisualEffects_.perObjectIlluminationEnabled=false;
     if(!effectiveVisual_.colorShift.propagateToReferences) {
         referenceOwnerVisualEffects_.colorShiftEnabled=false;
         referenceOwnerVisualEffects_.colorShift={{1.0f,1.0f,1.0f,1.0f}};

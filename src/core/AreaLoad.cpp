@@ -322,9 +322,9 @@ AreaLoadPlan readAreaLoad(const std::string& area,const std::string& scope,
                     const auto& tweakSource=templates?placement:*data;
                     if(options.game==model::GameVersion::Kotor2&&byte(tweakSource,"UseTweakColor")) {
                         const auto tweak=dword(tweakSource,"TweakColor");
-                        ObjectColorShift shift;shift.enabled=true;shift.amount=1.0f;
-                        shift.color={float(tweak&255u)/255.0f,float((tweak>>8u)&255u)/255.0f,float((tweak>>16u)&255u)/255.0f};
-                        shift.propagateToReferences=true;p.authoredVisualState.colorShift=shift;
+                        // Gob::EnableIllumination applies to the owning model's part tree.
+                        p.authoredVisualState.perObjectIllumination=ObjectIllumination{true,
+                            {float(tweak&255u)/255.0f,float((tweak>>8u)&255u)/255.0f,float((tweak>>16u)&255u)/255.0f}};
                     }
                 }
                 if(p.openState) p.diagnostics.push_back("OpenState="+std::to_string(*p.openState)+" mapped to engine server animation 0x"+[&]{std::ostringstream x;x<<std::hex<<p.authoredVisualState.animation->serverAnimation;return x.str();}()+"; clip resolution is deferred to the scoped model runtime.");
