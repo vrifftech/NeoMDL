@@ -410,6 +410,10 @@ std::vector<GameResourceEntry> GameResourceSession::resources(const std::vector<
     for(auto& [key,entry]:entries)result.push_back(std::move(entry));
     return result;
 }
+std::vector<GameResourceEntry> GameResourceSession::installationResources(const std::vector<std::uint16_t>& types) const {
+    GameResourceSession session;session.state_=std::make_shared<State>();session.state_->base=state_->base;
+    return session.resources(types);
+}
 ResourceResolver GameResourceSession::installationResolver() const {
     GameResourceSession session;session.state_=std::make_shared<State>();
     session.state_->base=state_->base;session.state_->identity=state_->base->identity;

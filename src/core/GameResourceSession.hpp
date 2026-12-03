@@ -61,6 +61,7 @@ public:
     std::shared_ptr<const neoshared::bif::ModFolder> modFolder() const;
     ResourceResolver resolver() const;
     ResourceResolver installationResolver() const;
+    std::vector<GameResourceEntry> installationResources(const std::vector<std::uint16_t>& types) const;
     // Voice stream candidates are a separate engine path from archive lookup.
     // The type argument selects engine source type 8 or its type-4 retry.
     ResourceResolver voiceResolver() const;
