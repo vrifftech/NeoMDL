@@ -73,6 +73,7 @@ void evaluateBumpFields(RuntimeMaterial& result, const neoshared::material::Mate
     result.specularColor=bump.specularColor.value_or(
         diffuse.specularColor.value_or(std::array<float,3>{{1,1,1}}));
 }
+
 }
 
 std::uint32_t k2DesktopExtensionBits(std::string_view extensions) noexcept {
@@ -128,6 +129,30 @@ K2HardwareSelection selectK2HardwareCapabilities(const K2HardwareInputs& inputs)
         has(RenderToTexture|AtiFragmentShader);
     result.atiFrameBufferModifications=has(RenderToTexture|AtiFragmentShader|ArbVertexProgram) &&
         result.nonRadeon8500Validation;
+    return result;
+}
+
+K2HardwareSelection selectEngineMaterialHardware(const K2HardwareInputs& inputs,EngineMaterialGame game) noexcept {
+    if(game==EngineMaterialGame::Kotor2)return selectK2HardwareCapabilities(inputs);
+    // K1 has no ARB-fragment/ATI alias. Its selected material profile supplies
+    // one matching dispatcher and capability family, rather than mixing the
+    // NVIDIA reflection combiner with K2's ATI validation results.
+    using namespace k2Extension;
+    constexpr auto nvShaders=RegisterCombiners|NvTextureShader|NvVertexProgram;
+    auto hardware=inputs;
+    hardware.existingExtensions&=~(AtiFragmentShader|nvShaders);
+    hardware.existingExtensions|=inputs.k1AtiEnvironment?AtiFragmentShader:nvShaders;
+    auto result=selectK2HardwareCapabilities(hardware);
+    // K1 AurBumpMapCardValidate has no K2 ARB-fragment-program exemption.
+    result.bumpMapCardValidation=!result.atiValidation;
+    // K1 AurBumpyShinyAvailable tests NV vertex programs in its NVIDIA
+    // branch, while AurBumpMapAvailable still tests ARB vertex programs.
+    constexpr auto nv=Bgra|Multitexture|CubeMap|nvShaders;
+    constexpr auto ati=Bgra|Multitexture|CubeMap|AtiFragmentShader|ArbVertexProgram;
+    result.bumpyShiny=(hardware.existingExtensions&nv)==nv ||
+        ((hardware.existingExtensions&ati)==ati &&
+         (hardware.useArbVertexPrograms&hardware.useAtiFragmentShaders&1)!=0);
+    result.nv2xLevelShaders=hardware.renderLevel>=2 && result.bumpyShiny;
     return result;
 }
 
@@ -218,20 +243,20 @@ EnginePartTriMeshSelection selectEnginePartTriMeshRenderPath(
     result.lightmap=k2Lightmap(material,inputs.lightmapped);
 
     auto hardware=inputs.engineHardware;
-    const auto capabilities=selectK2HardwareCapabilities(hardware);
+    const auto capabilities=selectEngineMaterialHardware(hardware,game);
     const bool nv2=inputs.nv2xLevelShaders && capabilities.nv2xLevelShaders;
     if(game==EngineMaterialGame::Kotor1) {
         // K1 Desktop GetRenderPath 0x340820, consumed by Draw 0x34a994.
-        // This branch tree does not globally short-circuit wateralpha
-        // and uses the non-VP variants.
+        // This branch tree does not globally short-circuit wateralpha.
+        // Radeon 8500 paths use the Standard/Cube vertex-program wrappers.
         using Path=TriMeshRenderPath;
-        result.path=Path::Flat;
+        const bool fixed=capabilities.nonRadeon8500Validation;
+        const auto environment=fixed?Path::EnvironmentMapped:Path::EnvironmentMappedVP;
+        result.path=fixed?Path::Flat:Path::FlatVP;
         if(result.bumpyShinyMap && result.bumpMap && result.tangentBases &&
            inputs.enableBumpyShiny) {
-            if(nv2 && capabilities.nonRadeon8500Validation) result.path=Path::EMBM;
-            else if(!result.lightmap) result.path=Path::EnvironmentMapped;
-            else if(nv2) result.path=Path::EMLM;
-            else if(result.waterAlpha<1.0f) result.path=Path::EnvironmentMapped;
+            if(nv2) result.path=Path::EMBM;
+            else if(!result.lightmap || result.waterAlpha<1.0f) result.path=environment;
             else result.path=capabilities.nv1xLevelShaders
                 ? Path::NV1xEMLM : Path::LightMappedNoShaders;
             return result;
@@ -244,7 +269,7 @@ EnginePartTriMeshSelection selectEnginePartTriMeshRenderPath(
             return result;
         }
         if(result.bumpMap && result.tangentBases && inputs.enableBumpMap && nv2) {
-            result.path=capabilities.bumpMapCardValidation && capabilities.nonRadeon8500Validation
+            result.path=capabilities.bumpMapCardValidation
                 ? Path::BumpMapped : Path::BumpmapFallback;
             return result;
         }
@@ -252,13 +277,13 @@ EnginePartTriMeshSelection selectEnginePartTriMeshRenderPath(
             result.path=Path::NormalMapped;return result;
         }
         if(result.lightmap && result.environmentMap && inputs.enableLightmap) {
-            result.path=nv2 ? Path::EMLM : capabilities.nv1xLevelShaders
+            result.path=nv2 ? (fixed?Path::EMLM:Path::EMLMVP) : capabilities.nv1xLevelShaders
                 ? Path::NV1xEMLM : Path::LightMappedNoShaders;
             return result;
         }
-        if(result.environmentMap) {result.path=Path::EnvironmentMapped;return result;}
+        if(result.environmentMap) {result.path=environment;return result;}
         if(result.lightmap && inputs.enableLightmap) {
-            result.path=nv2 ? Path::LightMapped : Path::LightMappedNoShaders;
+            result.path=nv2 ? (fixed?Path::LightMapped:Path::LightmappedVP) : Path::LightMappedNoShaders;
             return result;
         }
         if(result.bumpMap && result.tangentBases && inputs.enableBumpMap && !nv2)
@@ -371,9 +396,7 @@ RuntimeMaterial evaluateEnginePartTriMeshMaterial(
     result.useBumpMap=triMeshRenderPathUsesBumpMap(selection.path);
     result.useEnvironmentMap=triMeshRenderPathUsesEnvironmentMap(selection.path);
     auto hardware=inputs.engineHardware;
-    result.engineHardware=selectK2HardwareCapabilities(hardware);
-    if(game==EngineMaterialGame::Kotor1)
-        result.engineHardware.atiFragmentShaders=hardware.k1AtiEnvironment;
+    result.engineHardware=selectEngineMaterialHardware(hardware,game);
     result.engineAtiValidation=result.engineHardware.atiValidation;
     result.engineMaterialEnableBumpyShiny=inputs.enableBumpyShiny;
     result.engineSkinBumpTangent=selection.bumpMap && selection.tangentBases;

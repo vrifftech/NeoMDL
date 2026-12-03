@@ -4027,7 +4027,7 @@ private:
         auto* box=new wxBoxSizer(wxVERTICAL);
         box->Add(new wxStaticText(&dialog,wxID_ANY,
             "Hardware emulation applies to all tabs and newly opened models. Changes reload preview textures."),0,wxALL,10);
-        box->Add(new wxStaticText(&dialog,wxID_ANY,"K1 reflection profile"),0,wxLEFT|wxRIGHT|wxTOP,10);
+        box->Add(new wxStaticText(&dialog,wxID_ANY,"K1 material profile"),0,wxLEFT|wxRIGHT|wxTOP,10);
         wxArrayString k1Profiles;k1Profiles.Add("NVIDIA");k1Profiles.Add("ATI");
         auto* k1Profile=new wxChoice(&dialog,wxID_ANY,wxDefaultPosition,wxDefaultSize,k1Profiles);
         k1Profile->SetSelection(options_.engineHardware.k1AtiEnvironment?1:0);
@@ -4037,10 +4037,10 @@ private:
         auto* skinVp=new wxCheckBox(&dialog,wxID_ANY,"Use engine skin vertex programs when available");
         skinVp->SetValue(options_.engineUseVertexPrograms);box->Add(skinVp,0,wxEXPAND|wxALL,10);
         constexpr auto nvBits=material::k2Extension::RegisterCombiners|material::k2Extension::NvTextureShader;
-        auto* nv=new wxCheckBox(&dialog,wxID_ANY,"Captured NV register-combiner and texture-shader capabilities");
+        auto* nv=new wxCheckBox(&dialog,wxID_ANY,"K2 NVIDIA register-combiner and texture-shader capabilities");
         nv->SetValue((options_.engineHardware.existingExtensions&nvBits)==nvBits);box->Add(nv,0,wxEXPAND|wxALL,10);
         box->Add(new wxStaticText(&dialog,wxID_ANY,
-            "K1 reflection blending is selected separately above.\n"
+            "The K1 profile selects matching material capabilities and reflection blending.\n"
             "Changing these inputs starts a new graphics context state."),0,wxLEFT|wxRIGHT|wxBOTTOM,10);
         auto* newSorting=new wxCheckBox(&dialog,wxID_ANY,"Gob newSorting: apply transparency ordering before classification");
         newSorting->SetValue(options_.gobNewSorting);box->Add(newSorting,0,wxEXPAND|wxALL,10);

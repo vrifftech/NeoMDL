@@ -12,9 +12,9 @@ enum class BlendFunction : std::uint8_t {
     Replace,     // GL_ONE, GL_ZERO
 };
 
-// Exact numeric K1/K2 PartTriMesh::Draw dispatch values. K1 Desktop selects the
-// non-VP paths; K2 normally selects the VP paths. The table makes the
-// ABI explicit and keeps diagnostics unambiguous.
+// Exact numeric K1/K2 PartTriMesh::Draw dispatch values. K1 Desktop normally
+// selects non-VP paths, with VP wrappers for Radeon 8500. K2 normally selects
+// VP paths. The table keeps the ABI and diagnostics explicit.
 enum class TriMeshRenderPath : std::uint8_t {
     Flat = 0,
     FlatVP = 1,
@@ -89,8 +89,9 @@ struct K2HardwareInputs {
     std::int32_t useArbVertexPrograms{1};
     std::int32_t renderLevel{2};
     std::int32_t unlockAtiSoftShadows{1};
-    // K1 reflection blending is independent of K2's ARB/ATI capability alias.
-    bool k1AtiEnvironment{false}; // default: Windows NVIDIA register-combiner blend
+    // K1 material profile supplies matching shader capabilities and blending,
+    // independently of K2's ARB/ATI capability alias.
+    bool k1AtiEnvironment{false}; // default: NVIDIA register-combiner profile
 };
 struct K2HardwareSelection {
     bool arbFragmentPrograms{};
@@ -115,6 +116,7 @@ struct K2HardwareSelection {
 // Relevant extension producer in desktop GLRender::InitExtensions.
 std::uint32_t k2DesktopExtensionBits(std::string_view extensions) noexcept;
 K2HardwareSelection selectK2HardwareCapabilities(const K2HardwareInputs&) noexcept;
+K2HardwareSelection selectEngineMaterialHardware(const K2HardwareInputs&,EngineMaterialGame) noexcept;
 
 struct K2PartTriMeshInputs {
     bool lightmapped{};             // authored MdlNodeTriMesh byte
