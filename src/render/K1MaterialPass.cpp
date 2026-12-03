@@ -17,7 +17,20 @@ namespace g=gl;
 using namespace desktop_programs;
 using Path=material::TriMeshRenderPath;
 Path selectedPath(const MeshDrawParameters& p) {
-    if(!p.engineCpuSkin)return p.material.renderPath;
+    if(!p.engineCpuSkin) {
+        // Odyssey's bump helpers delegate before enabling a vertex program
+        // when GetBumpMapLights is empty.
+        if(p.material.engineGame==material::EngineMaterialGame::Kotor1 && p.skinBumpLights.empty()) {
+            switch(p.material.renderPath) {
+            case Path::BumpMapped:
+            case Path::NormalMapped:return Path::Flat;
+            case Path::LightMappedBumpDiffuse:
+            case Path::LightMappedBumpSpecular:return Path::LightMapped;
+            default:break;
+            }
+        }
+        return p.material.renderPath;
+    }
     if(p.material.skinEnvironmentAvailable)return Path::EnvironmentMapped;
     return p.skinOwnerAlpha>=1.0f && p.material.vertexOpacity>=1.0f &&
         p.material.engineSkinBumpTangent&&(!p.material.engineHardware.nv1xLevelShaders||p.material.engineAtiValidation)
@@ -81,7 +94,7 @@ MUL base.rgb, base, primary;
 MOV result.color, base;
 END
 )ARB";
-std::string buildEnvironmentFragment(bool cube,bool lightmap) {
+std::string buildEnvironmentFragment(bool cube,bool lightmap,bool nvidia=false) {
     if(!lightmap) {
         // K1's non-fog environment FP has the same LRP as K2's fog variant.
         std::string text=cube?skin_programs::CubeEnvironmentFogFragment:skin_programs::EnvironmentFogFragment;
@@ -93,10 +106,10 @@ std::string buildEnvironmentFragment(bool cube,bool lightmap) {
         "TEX lm, fragment.texcoord[1], texture[1], 2D;\n"
         "TEX env, fragment.texcoord[2], texture[2], "+(cube?"CUBE":"2D")+";\n"
         "MUL rgb.rgb, fragment.color.primary, base;\n"
-        "MAD rgb.rgb, lm, base, rgb;\n"
+        +(nvidia?"MAD_SAT rgb.rgb, lm, base, rgb;\n":"MAD rgb.rgb, lm, base, rgb;\n")+
         "SUB term.a, 1.0, base.a;\n"
         "MUL term.rgb, env, term.a;\n"
-        "ADD rgb.rgb, rgb, term;\n"
+        +(nvidia?"ADD_SAT rgb.rgb, rgb, term;\n":"ADD rgb.rgb, rgb, term;\n")+
         "MOV rgb.a, program.local[0].a;\nMOV result.color, rgb;\nEND\n";
 }
 std::string buildNv1xFragment(bool environment,bool cube) {
@@ -111,7 +124,7 @@ std::string buildNv1xFragment(bool environment,bool cube) {
 }
 enum class FixedFragment {
     Lightmap,Bump,Environment,CubeEnvironment,LightmapEnvironment,LightmapCubeEnvironment,
-    NvLightmap,NvEnvironment,NvCubeEnvironment
+    NvLightmap,NvEnvironment,NvCubeEnvironment,NvLightmapEnvironment,NvLightmapCubeEnvironment
 };
 std::array<std::string,4> fogFragments(const std::string& source) {
     return {{source,fogFragment(source,model::FogMode::Linear),
@@ -119,20 +132,23 @@ std::array<std::string,4> fogFragments(const std::string& source) {
         fogFragment(source,model::FogMode::ExponentialSquared)}};
 }
 const std::string& fixedFogFragment(FixedFragment fragment,model::FogMode fog) {
-    static const std::array<std::array<std::string,4>,9> sources{{
+    static const std::array<std::array<std::string,4>,11> sources{{
         fogFragments(lightmapFragment),fogFragments(skin_programs::BumpFragment),
         fogFragments(buildEnvironmentFragment(false,false)),fogFragments(buildEnvironmentFragment(true,false)),
         fogFragments(buildEnvironmentFragment(false,true)),fogFragments(buildEnvironmentFragment(true,true)),
         fogFragments(buildNv1xFragment(false,false)),fogFragments(buildNv1xFragment(true,false)),
-        fogFragments(buildNv1xFragment(true,true))
+        fogFragments(buildNv1xFragment(true,true)),
+        fogFragments(buildEnvironmentFragment(false,true,true)),fogFragments(buildEnvironmentFragment(true,true,true))
     }};
     const auto mode=fog==model::FogMode::Disabled?0u:fog==model::FogMode::Exponential?2u:
         fog==model::FogMode::ExponentialSquared?3u:1u;
     return sources[static_cast<std::size_t>(fragment)][mode];
 }
 const std::string& environmentFragment(const MeshDrawParameters& p,bool lightmap) {
-    if(!lightmap&&!p.material.engineHardware.atiFragmentShaders)
-        return fogFragment(environmentFragmentSource(p.environmentCube,EnvironmentBlend::RegisterCombiners),p.fog.mode);
+    if(!p.material.engineHardware.atiFragmentShaders) {
+        if(!lightmap)return fogFragment(environmentFragmentSource(p.environmentCube,EnvironmentBlend::RegisterCombiners),p.fog.mode);
+        return fixedFogFragment(p.environmentCube?FixedFragment::NvLightmapCubeEnvironment:FixedFragment::NvLightmapEnvironment,p.fog.mode);
+    }
     const bool cube=p.environmentCube;
     return fixedFogFragment(lightmap?(cube?FixedFragment::LightmapCubeEnvironment:FixedFragment::LightmapEnvironment):
         (cube?FixedFragment::CubeEnvironment:FixedFragment::Environment),p.fog.mode);
@@ -140,6 +156,14 @@ const std::string& environmentFragment(const MeshDrawParameters& p,bool lightmap
 const std::string& nv1xFragment(const MeshDrawParameters& p,bool environment) {
     return fixedFogFragment(environment?(p.environmentCube?FixedFragment::NvCubeEnvironment:FixedFragment::NvEnvironment):
         FixedFragment::NvLightmap,p.fog.mode);
+}
+const std::string& selectedLightmapFragment(const MeshDrawParameters& p,model::FogMode fog) {
+    // Command26 is dispatched to different ATI and NVIDIA programs.
+    return fixedFogFragment(p.material.engineGame==material::EngineMaterialGame::Kotor2 ||
+        p.material.engineHardware.atiFragmentShaders?FixedFragment::Lightmap:FixedFragment::NvLightmap,fog);
+}
+const char* shinyFragment(const MeshDrawParameters& p) {
+    return p.material.engineHardware.atiFragmentShaders?skin_programs::ShinyFragment:k1_programs::ShinyFragmentNV;
 }
 const std::string& litStandard(ProgramCache& programs,const MeshDrawParameters& p,const char* body=k1_programs::Standard) {
     return programs.lightProgram(body,p.lights.data(),std::min(p.lightCount,p.lights.size()));
@@ -153,6 +177,10 @@ std::vector<PreviewLight> bumpBaseLights(const MeshDrawParameters& p) {
     return lights;
 }
 const std::string bumpVertex=std::string(k1_programs::Bump)+"END\n";
+const std::string& k1BumpFragment(const MeshDrawParameters& p) {
+    return fogFragment(k1_programs::bumpFragment(p.material.engineHardware.atiFragmentShaders,
+        selectedPath(p)==Path::NormalMapped),p.fog.mode);
+}
 const std::string lightmapBumpVertex=std::string(k1_programs::Bump)+
     "MOV result.texcoord[4], vertex.attrib[9];\n";
 const std::string& lightmapBumpFragment(bool specular,model::FogMode fog) {
@@ -227,11 +255,13 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
     if(!vertex.empty() && !i.program(a,VP,i.lightProgram(vertex,p.lights.data(),
         std::min(p.lightCount,p.lights.size())),error))return false;
     switch(unwrappedPath(path)) {
-    case Path::LightMapped: return i.program(a,FP,fixedFogFragment(FixedFragment::Lightmap,p.fog.mode),error)!=0;
+    case Path::LightMapped: return i.program(a,FP,selectedLightmapFragment(p,p.fog.mode),error)!=0;
     case Path::EnvironmentMapped: return i.program(a,FP,environmentFragment(p,false),error)!=0;
     case Path::EMLM:return i.program(a,FP,environmentFragment(p,true),error)!=0;
     case Path::EMBM:
-        return i.program(a,VP,litStandard(i,p),error)&&i.program(a,VP,k1_programs::Shiny,error)&&i.program(a,FP,skin_programs::ShinyFragment,error);
+        return i.program(a,VP,litStandard(i,p),error)&&
+            i.program(a,VP,k1_programs::shinyVertex(p.material.engineHardware.atiFragmentShaders),error)&&
+            i.program(a,FP,shinyFragment(p),error);
     case Path::LightMappedBumpSpecular:
     case Path::LightMappedBumpDiffuse:
     case Path::BumpMapped:
@@ -240,8 +270,11 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
         if(p.material.useLightmap&&!p.skinBumpLights.empty())
             return i.program(a,VP,i.lightProgram(lightmapBumpVertex,lights.data(),lights.size()),error)&&
                 i.program(a,FP,lightmapBumpFragment(selectedPath(p)==Path::LightMappedBumpSpecular,p.fog.mode),error);
+        if(p.material.engineGame==material::EngineMaterialGame::Kotor1)
+            return i.program(a,VP,i.lightProgram(path==Path::NormalMapped?k1_programs::Normal:k1_programs::Bump,
+                lights.data(),lights.size()),error)&&i.program(a,FP,k1BumpFragment(p),error);
         if(!i.program(a,VP,i.lightProgram(k1_programs::Standard,lights.data(),lights.size()),error))return false;
-        if(p.material.useLightmap&&!i.program(a,FP,fixedFogFragment(FixedFragment::Lightmap,p.fog.mode),error))return false;
+        if(p.material.useLightmap&&!i.program(a,FP,selectedLightmapFragment(p,p.fog.mode),error))return false;
         return p.skinBumpLights.empty() || (i.program(a,VP,bumpVertex,error) &&
             i.program(a,FP,fixedFogFragment(FixedFragment::Bump,p.fog.mode),error));
     }
@@ -282,7 +315,16 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
     const float global[]={p.partHasOwner?p.sceneAmbient[0]:0,p.partHasOwner?p.sceneAmbient[1]:0,p.partHasOwner?p.sceneAmbient[2]:0,1};
     a.Materialfv(g::FrontAndBack,g::MaterialAmbient,ambient.data());a.Materialfv(g::FrontAndBack,g::MaterialDiffuse,diffuse.data());a.Materialfv(g::FrontAndBack,g::MaterialEmission,emission.data());a.LightModelfv(g::LightModelAmbient,global);
     x.PushMatrix();f.LoadIdentity();
-    for(unsigned n=0;n<8;++n){enabled(a,0x4000+n,n<p.lightCount);if(n>=p.lightCount)continue;const auto& light=p.lights[n];f.Lightfv(0x4000+n,0x1203,light.position.data());const float da[]={light.diffuse[0],light.diffuse[1],light.diffuse[2],1},am[]={light.ambient[0],light.ambient[1],light.ambient[2],1};f.Lightfv(0x4000+n,0x1201,da);f.Lightfv(0x4000+n,0x1200,am);f.Lightfv(0x4000+n,0x1202,zero.data());for(unsigned c=0;c<3;++c)f.Lightf(0x4000+n,0x1207+c,light.attenuation[c]);}
+    for(unsigned n=0;n<8;++n) {
+        enabled(a,0x4000+n,n<p.lightCount);if(n>=p.lightCount)continue;
+        const auto& light=p.lights[n];
+        f.Lightfv(0x4000+n,0x1203,light.position.data());
+        const float da[]={light.diffuse[0],light.diffuse[1],light.diffuse[2],1};
+        const float am[]={light.ambient[0],light.ambient[1],light.ambient[2],1};
+        const float sp[]={light.specular[0],light.specular[1],light.specular[2],1};
+        f.Lightfv(0x4000+n,0x1201,da);f.Lightfv(0x4000+n,0x1200,am);f.Lightfv(0x4000+n,0x1202,sp);
+        for(unsigned c=0;c<3;++c)f.Lightf(0x4000+n,0x1207+c,light.attenuation[c]);
+    }
     x.PopMatrix();
     a.Enable(g::DepthTest);a.DepthFunc(g::Lequal);a.DepthMask(p.material.depthWrite);enabled(a,g::CullFace,p.cullBackfaces);a.CullFace(g::Back);a.FrontFace(model::transformHandedness(p.modelView)<0?g::CW:g::CCW);a.PolygonMode(g::FrontAndBack,p.wireframe?g::Line:g::Fill);
     enabled(a,g::Blend,p.material.blending);a.BlendEquationSeparate(g::FuncAdd,g::FuncAdd);
@@ -295,7 +337,7 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
         if(p.material.engineHardware.cubeMap)target.enabled[1]=cube;
         target.enabled[2]=false;target.enabled[cube?1:0]=texture!=0;
         a.ActiveTexture(g::Texture0+unit);a.BindTexture(cube?g::TextureCube:g::Texture2D,texture);enabled(a,cube?g::TextureCube:g::Texture2D,texture!=0);a.ActiveTexture(g::Texture0);return true;};
-    const auto fp=[&](std::string_view program){const auto id=i.program(a,FP,program,error);if(!id)return false;x.BindProgramARB(FP,id);i.setLocalParameters(FP,id,0,state.fragmentConstants.data(),state.fragmentConstants.size());a.Enable(FP);if(selectedPath(p)!=Path::NV1xEMLM||p.material.engineAtiValidation)state.bindFragmentProgram(program);return true;};
+    const auto fp=[&](std::string_view program){const auto id=i.program(a,FP,program,error);if(!id)return false;x.BindProgramARB(FP,id);i.setLocalParameters(FP,id,0,state.fragmentConstants.data(),state.fragmentConstants.size());a.Enable(FP);if(selectedPath(p)!=Path::NV1xEMLM||p.material.engineHardware.atiFragmentShaders)state.bindFragmentProgram(program);return true;};
     const auto draw=[&](){
         if(p.material.engineGame==material::EngineMaterialGame::Kotor2) {
             a.DrawElements(g::Triangles,count,g::UnsignedInt,nullptr);++calls;return;
@@ -344,25 +386,31 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
        ((path==Path::LightMappedBumpSpecular||path==Path::LightMappedBumpDiffuse)&&p.skinBumpLights.empty()))
         state.fixedSecondTexture=true;
     if(path==Path::EnvironmentMapped||path==Path::EMLM)state.fixedEnvironmentMap=true;
-    if(path==Path::Flat||path==Path::BumpmapFallback){if(path==Path::BumpmapFallback){a.Disable(g::AlphaTest);blend(g::One,g::Zero);}draw();}
-    else if(path==Path::LightMapped){blend(g::SrcAlpha,g::OneMinusSrcAlpha);uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(fixedFogFragment(FixedFragment::Lightmap,p.fog.mode)))return false;draw();}
-    else if(path==Path::EnvironmentMapped||path==Path::EMLM){const bool lm=path==Path::EMLM;a.Disable(g::AlphaTest);if(lm)uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(lm?2:1,p.environmentCube,p.environmentTexture,true))return false;if(lm&&!bind(1,p.lightmapCube,p.lightmapTexture,true))return false;texgen(lm?2:1);state.fragmentConstants[0]={{1,1,1,p.material.environmentOpacity}};if(!fp(environmentFragment(p,lm)))return false;draw();}
+    if(path==Path::Flat||path==Path::BumpmapFallback) {
+        if(path==Path::BumpmapFallback){a.Disable(g::AlphaTest);blend(g::One,g::Zero);}
+        else if(p.material.renderPath==Path::BumpMapped||p.material.renderPath==Path::NormalMapped)
+            blend(g::SrcAlpha,g::OneMinusSrcAlpha);
+        draw();
+        if(path==Path::BumpmapFallback){blend(g::SrcAlpha,g::OneMinusSrcAlpha);a.Enable(g::AlphaTest);}
+    }
+    else if(path==Path::LightMapped){blend(g::SrcAlpha,g::OneMinusSrcAlpha);uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(selectedLightmapFragment(p,p.fog.mode)))return false;draw();}
+    else if(path==Path::EnvironmentMapped||path==Path::EMLM){const bool lm=path==Path::EMLM;a.Disable(g::AlphaTest);if(lm)uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(lm?2:1,p.environmentCube,p.environmentTexture,true))return false;if(lm&&!bind(1,p.lightmapCube,p.lightmapTexture,true))return false;texgen(lm?2:1);state.fragmentConstants[0]={{1,1,1,p.material.environmentOpacity}};if(!fp(environmentFragment(p,lm)))return false;draw();a.Enable(g::AlphaTest);}
     else if(path==Path::NV1xEMLM){
         // Engine NV1x caller excludes owned parts, then issues26/32/21/32.
         if(p.material.engineHardware.nv1xLevelShaders&&!p.partHasOwner){
             if(!p.diffuseTexture||!p.lightmapTexture||!p.environmentTexture)draw();
             else {
                 a.Disable(g::AlphaTest);a.Disable(VP);blend(g::One,g::Zero);uv(1,true);
-                if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(p.material.engineAtiValidation?fixedFogFragment(FixedFragment::Lightmap,p.fog.mode):nv1xFragment(p,false)))return false;
-                draw();if(p.material.engineAtiValidation)state.disableFragmentProgram();a.Disable(FP);a.ActiveTexture(g::Texture1);a.Disable(g::Texture2D);a.Disable(g::TextureCube);a.ActiveTexture(g::Texture0);f.ClientActiveTexture(g::Texture1);f.DisableClientState(0x8078);f.ClientActiveTexture(g::Texture0);blend(g::One,g::One);
-                if(!p.material.engineAtiValidation){
+                if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(selectedLightmapFragment(p,p.fog.mode)))return false;
+                draw();if(p.material.engineHardware.atiFragmentShaders)state.disableFragmentProgram();a.Disable(FP);a.ActiveTexture(g::Texture1);a.Disable(g::Texture2D);a.Disable(g::TextureCube);a.ActiveTexture(g::Texture0);f.ClientActiveTexture(g::Texture1);f.DisableClientState(0x8078);f.ClientActiveTexture(g::Texture0);blend(g::One,g::One);
+                if(!p.material.engineHardware.atiFragmentShaders){
                     if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.environmentCube,p.environmentTexture,true))return false;
                     texgen(1);x.Fogfv(0x0b66,zero.data());state.fragmentConstants[0]={{1,1,1,1}};
                     if(!fp(nv1xFragment(p,true)))return false;
                 }
                 // In the ATI dispatcher command21 is a literal no-op, so
                 // the second RenderFlat retains fixed unit0 texturing.
-                draw();if(p.material.engineAtiValidation)state.disableFragmentProgram();a.Disable(FP);a.ActiveTexture(g::Texture1);a.Disable(g::Texture2D);a.Disable(g::TextureCube);for(unsigned k=0;k<3;++k)a.Disable(0x0c60+k);a.ActiveTexture(g::Texture0);x.Fogfv(0x0b66,fog);a.Enable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
+                draw();if(p.material.engineHardware.atiFragmentShaders)state.disableFragmentProgram();a.Disable(FP);a.ActiveTexture(g::Texture1);a.Disable(g::Texture2D);a.Disable(g::TextureCube);for(unsigned k=0;k<3;++k)a.Disable(0x0c60+k);a.ActiveTexture(g::Texture0);x.Fogfv(0x0b66,fog);a.Enable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
             }
         }
     }
@@ -375,7 +423,7 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
             if(p.material.engineHardware.multitexture&&!p.material.engineMaterialEnvironmentAvailable){
                 blend(g::SrcAlpha,g::OneMinusSrcAlpha);
                 if(!bind(0,false,p.lightmapTexture,true))return false;
-                x.TexEnvi(0x2300,0x2200,0x1e01);
+                x.TexEnvi(0x2300,0x2200,0x2101); // GL_DECAL, as in RenderLightMappedNoShaders
                 if(!bind(1,false,p.diffuseTexture,true))return false;
                 a.ActiveTexture(g::Texture1);x.TexEnvi(0x2300,0x2200,0x2100);a.ActiveTexture(g::Texture0);uv(0,true);uv(1,false);draw();
                 uv(0,false);uv(1,true);f.ClientActiveTexture(g::Texture1);f.DisableClientState(0x8078);f.ClientActiveTexture(g::Texture0);a.ActiveTexture(g::Texture1);a.Disable(g::Texture2D);x.TexEnvi(0x2300,0x2200,0x2100);a.ActiveTexture(g::Texture0);x.TexEnvi(0x2300,0x2200,0x2100);if(!bind(0,false,p.diffuseTexture,true))return false;
@@ -387,7 +435,7 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
                 if(p.material.engineMaterialEnvironmentAvailable&&p.material.engineHardware.cubeMap){
                     a.Disable(g::AlphaTest);if(!bind(0,false,p.diffuseTexture,true))return false;blend(g::Zero,g::One);draw();
                     if(!bind(0,p.environmentCube,p.environmentTexture,true))return false;
-                    blend(0x0304,g::One);texgen(0,true);draw();for(unsigned k=0;k<3;++k)a.Disable(0x0c60+k);a.Enable(g::AlphaTest);
+                    blend(0x0305,g::One);texgen(0,true);draw();for(unsigned k=0;k<3;++k)a.Disable(0x0c60+k);a.Enable(g::AlphaTest);
                 }
             }
             f.Color4fv(zero.data());a.Enable(g::Lighting);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
@@ -399,47 +447,57 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
             attributes();a.Enable(g::Blend);a.Disable(g::AlphaTest);a.Disable(Fog);blend(g::One,g::Zero);
             if(p.material.engineWaterAlpha==1.0f){
                 if(!vp(litStandard(i,p)))return false;
-                if(p.material.useLightmap&&p.lightmapTexture){if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(lightmapFragment))return false;}
+                if(p.material.useLightmap&&p.lightmapTexture){if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(selectedLightmapFragment(p,model::FogMode::Disabled)))return false;}
                 else {cleanup();if(!bind(0,false,p.diffuseTexture,true))return false;}
                 draw();state.disableFragmentProgram();a.Disable(FP);
             }
-            // Command29's lookup allocation precedes bump/normalization/env.
+            // Command29 binds normalization cubes only in the ATI dispatcher.
+            // NVIDIA passes the interpolated basis and eye vector directly
+            // to DOT_PRODUCT_REFLECT_CUBE_MAP, with the environment on unit3.
             i.makeLookup(a,state);
             if(!bind(0,false,p.bumpTexture,true))return false;
-            for(unsigned unit=1;unit<=4;++unit)if(!bind(unit,true,normalization,false))return false;
-            if(!bind(5,true,p.environmentTexture,true))return false;
+            const bool ati=p.material.engineHardware.atiFragmentShaders;
+            if(ati)for(unsigned unit=1;unit<=4;++unit)if(!bind(unit,true,normalization,false))return false;
+            if(!bind(ati?5:3,true,p.environmentTexture,true))return false;
             constants[15]={{1,0,1,0}};
-            state.fragmentConstants[0]={{1,1,1,p.material.engineWaterAlpha}};
-            if(p.material.engineWaterAlpha<1.0f){blend(g::SrcAlpha,g::OneMinusSrcAlpha);}
+            if(p.material.engineWaterAlpha<1.0f){state.fragmentConstants[0]={{1,1,1,p.material.engineWaterAlpha}};blend(g::SrcAlpha,g::OneMinusSrcAlpha);}
             else blend(0x0305,g::One);
-            if(!vp(k1_programs::Shiny)||!fp(skin_programs::ShinyFragment))return false;
+            if(!vp(k1_programs::shinyVertex(ati))||!fp(shinyFragment(p)))return false;
             draw();cleanup();
             if(p.fog.mode!=model::FogMode::Disabled){enabled(a,Fog,true);blend(g::SrcAlpha,g::OneMinusSrcAlpha);if(!vp(k1_programs::StandardFog)||!fp(skin_programs::FogFragment))return false;
             draw();}
-            cleanup();
+            cleanup();a.Enable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
         }else if(path==Path::LightMappedBumpSpecular || path==Path::LightMappedBumpDiffuse ||
                  path==Path::BumpMapped || path==Path::NormalMapped) {
             attributes();
             const auto baseLights=bumpBaseLights(p);
             setLights(baseLights.data(),baseLights.size());
             const bool combined=p.material.useLightmap&&!p.skinBumpLights.empty();
-            if(!combined) {
+            const bool k1=p.material.engineGame==material::EngineMaterialGame::Kotor1;
+            const bool normal=k1&&path==Path::NormalMapped;
+            if(k1) {
+                a.Disable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
+            } else if(!combined) {
                 if(!vp(i.lightProgram(k1_programs::Standard,baseLights.data(),baseLights.size())))return false;
                 if(p.material.useLightmap) {
-                    if(!bind(1,false,p.lightmapTexture,true) || !fp(fixedFogFragment(FixedFragment::Lightmap,p.fog.mode)))return false;
+                    if(!bind(1,false,p.lightmapTexture,true) || !fp(selectedLightmapFragment(p,p.fog.mode)))return false;
                 }
                 draw();
                 a.Disable(g::AlphaTest);a.Enable(g::Blend);a.Disable(Fog);
                 a.BlendFuncSeparate(g::One,g::One,g::Zero,g::One);
                 x.Fogfv(0x0b66,zero.data());
             }
-            if(!bind(0,false,p.bumpTexture,true) || !bind(1,true,normalization,false) ||
-               !bind(2,!combined,combined?p.lightmapTexture:normalization,combined) ||
-               !bind(3,false,p.diffuseTexture,true))return false;
+            if(normal) {
+                if(!bind(0,false,p.diffuseTexture,true)||!bind(1,false,p.bumpTexture,true)||
+                   !bind(2,true,normalization,false)||!bind(3,true,normalization,false))return false;
+            } else if(!bind(0,false,p.bumpTexture,true) || !bind(1,true,normalization,false) ||
+                      !bind(2,!combined,combined?p.lightmapTexture:normalization,combined) ||
+                      !bind(3,false,p.diffuseTexture,true))return false;
             const auto local=[&](model::Vec3 q){return engineRotate(engineInverse(p.enginePartOrientation),
                 {q.x-p.enginePartPosition.x,q.y-p.enginePartPosition.y,q.z-p.enginePartPosition.z});};
             const auto camera=local({p.worldFromEye.values[12],p.worldFromEye.values[13],p.worldFromEye.values[14]});
             constants[13]={{camera.x,camera.y,camera.z,1}};
+            const std::array<float,3> authoredDiffuse{{mesh.diffuse.x,mesh.diffuse.y,mesh.diffuse.z}};
             for(const auto& light:p.skinBumpLights) {
                 const auto position=local(light.position);
                 constants[12]={{position.x,position.y,position.z,1}};
@@ -447,13 +505,18 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
                 state.bumpVertexConstants={{constants[12],constants[13],constants[14]}};
                 for(unsigned c=0;c<3;++c) {
                     state.fragmentConstants[0][c]=light.color[c]*p.material.engineSpecularColor[c]*p.material.engineSpecularBumpIntensity;
-                    state.fragmentConstants[1][c]=light.color[c]*diffuse[c]*p.material.engineDiffuseBumpIntensity;
+                    const float bumpDiffuse=k1?authoredDiffuse[c]:diffuse[c];
+                    state.fragmentConstants[1][c]=light.color[c]*bumpDiffuse*
+                        (path==Path::LightMappedBumpDiffuse?1.0f:p.material.engineDiffuseBumpIntensity);
                 }
                 state.fragmentConstants[0][3]=state.fragmentConstants[1][3]=1;
-                if(!vp(combined?i.lightProgram(lightmapBumpVertex,baseLights.data(),baseLights.size()):bumpVertex) || !fp(combined?
-                    lightmapBumpFragment(path==Path::LightMappedBumpSpecular,p.fog.mode):
-                    fixedFogFragment(FixedFragment::Bump,p.fog.mode)))return false;
+                const auto& vertex=combined?i.lightProgram(lightmapBumpVertex,baseLights.data(),baseLights.size()):
+                    k1?i.lightProgram(normal?k1_programs::Normal:k1_programs::Bump,baseLights.data(),baseLights.size()):bumpVertex;
+                const auto& fragment=combined?lightmapBumpFragment(path==Path::LightMappedBumpSpecular,p.fog.mode):
+                    k1?k1BumpFragment(p):fixedFogFragment(FixedFragment::Bump,p.fog.mode);
+                if(!vp(vertex)||!fp(fragment))return false;
                 draw();
+                if(k1&&p.material.alphaTest)a.Enable(g::AlphaTest);
             }
             x.Fogfv(0x0b66,fog);cleanup();a.Disable(VP);
             enabled(a,g::AlphaTest,p.material.alphaTest);

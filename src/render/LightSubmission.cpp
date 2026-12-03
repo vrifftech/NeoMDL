@@ -39,6 +39,7 @@ void appendK2Lights(const std::vector<ActiveLight>& sources,
         const std::array<float, 3> color{{source.color.x, source.color.y, source.color.z}};
         light.diffuse = source.ambientOnly ? std::array<float, 3>{} : color;
         light.ambient = source.ambientOnly ? color : std::array<float, 3>{};
+        light.specular = light.diffuse; // Odyssey SetLightGL: ordinary lights illuminate both terms.
         parameters.lights[parameters.lightCount++] = light;
     }
 }
@@ -56,6 +57,15 @@ LightColorSource k2LightColorSource(const MeshDrawParameters& parameters) noexce
     }
     if(k1RigidMaterial(parameters)) {
         using Path=material::TriMeshRenderPath;
+        if(parameters.skinBumpLights.empty()) {
+            switch(parameters.material.renderPath) {
+            case Path::BumpMapped:
+            case Path::NormalMapped:
+            case Path::LightMappedBumpDiffuse:
+            case Path::LightMappedBumpSpecular:return LightColorSource::FixedFunction;
+            default:break;
+            }
+        }
         // K1 RenderEMBM's base pass uses the lit Standard VP. RenderBumpMapped
         // uses the lit Bump VP only for a nonempty bump list; otherwise its
         // engine caller delegates to fixed-function RenderFlat.
