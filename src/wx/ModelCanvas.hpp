@@ -430,8 +430,7 @@ public:
     void pickAreaObject(wxPoint point,bool additive=false);
     void setAreaEditorVisibility(std::set<LightOwnerId> hidden,std::set<LightOwnerId> locked,
         std::set<LightOwnerId> rooms,float roomCoverage,bool triggers);
-    std::vector<model::Vec3> previewWireframe() const;
-    void setAreaPlacementModel(std::vector<model::Vec3> lines) {placementModel_=std::move(lines);Refresh(false);}
+    void setAreaPlacementModel(std::shared_ptr<AreaObject> model);
     void setWalkmeshLayers(std::vector<WalkmeshLayer> layers);
     void configureWalkmesh(bool visible,bool xray,WalkmeshTool tool,std::string room);
     const std::set<WalkmeshFace>& selectedWalkmeshFaces() const noexcept {return walkmeshSelection_;}
@@ -647,6 +646,8 @@ private:
     std::optional<model::Vec3> gizmoConstraint(wxPoint position,int handle,model::Vec3 origin) const;
     void emitAreaGizmo(AreaGizmoPhase phase);
     void queueAreaRooms();
+    void queueAreaPlacementModel();
+    bool placementOwner(LightOwnerId owner) const;
     bool prepareSubmission(const render::MeshSubmission& submission,
                            render::MeshDrawParameters& parameters, std::string& error);
     void selectSceneDynamicLights();
@@ -846,7 +847,8 @@ private:
     std::vector<AreaEditorMarker> areaMarkers_;
     std::string selectedAreaMarker_;
     std::optional<AreaPlacementPreview> placementPreview_;
-    std::vector<model::Vec3> placementModel_;
+    std::shared_ptr<AreaObject> placementModel_;
+    static constexpr LightOwnerId placementOwnerBase = 0xfffffff100000000ull;
     std::set<LightOwnerId> editorHiddenOwners_,editorLockedOwners_,editorRoomOwners_;
     bool editorView_{},editorTriggers_{true};
     float editorRoomCoverage_{1.0f};
