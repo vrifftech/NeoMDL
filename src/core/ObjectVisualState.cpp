@@ -84,6 +84,15 @@ ObjectAnimationCommand doorOpenStateAnimation(std::uint8_t state,std::int32_t en
     return command;
 }
 
+ObjectAnimationCommand doorTemplateAnimation(std::uint8_t state,bool visible,bool isStatic,const std::string& staticAnimation) {
+    auto command=doorOpenStateAnimation(visible?state:std::uint8_t{3});
+    // Both desktop PostProcess paths apply genericdoors.StaticAnim after OpenState.
+    if(isStatic&&lower(staticAnimation)=="busted") {
+        command.serverAnimation=10153;command.clientCandidates={366};
+    }
+    return command;
+}
+
 ObjectAnimationCommand placeableAnimationState(std::uint8_t state) {
     ObjectAnimationCommand command;command.family=ObjectAnimationFamily::Placeable;
     command.serializedState=state;command.runFlags=0u;

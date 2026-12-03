@@ -49,6 +49,8 @@ struct ObjectAnimationCommand {
 };
 ObjectAnimationCommand doorOpenStateAnimation(std::uint8_t state,
                                                std::int32_t engineSelector = 1);
+ObjectAnimationCommand doorTemplateAnimation(std::uint8_t state,bool visible,bool isStatic,
+                                               const std::string& staticAnimation);
 ObjectAnimationCommand placeableAnimationState(std::uint8_t state);
 ObjectAnimationCommand placeableServerAnimation(std::uint16_t serverAnimation);
 ObjectAnimationCommand triggerServerAnimation(std::uint16_t serverAnimation);
