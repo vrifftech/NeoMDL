@@ -27,6 +27,8 @@ struct PreparedSceneAudioPlayback {
 PreparedSceneAudioPlayback prepareSceneAudioPlayback(const AreaScene&,
     const ResourceResolver&,model::GameVersion,
     const neoshared::bif::JobControl&);
+PreparedSceneAudioPlayback prepareSceneAudioSample(const AreaSoundRecord&,std::size_t sample,
+    const ResourceResolver&,model::GameVersion,const neoshared::bif::JobControl&);
 // Mine-explosion names use the first-byte stream classification shared with
 // mineExplosionAudio.
 PreparedSceneAudioPlayback prepareSceneAudioPlayback(const std::vector<std::string>& names,

@@ -50,4 +50,11 @@ PreparedSceneAudioPlayback prepareSceneAudioPlayback(const std::vector<std::stri
     for(const auto& name:names)addMine(requested,name);
     return prepare(requested,resolver,game,job);
 }
+PreparedSceneAudioPlayback prepareSceneAudioSample(const AreaSoundRecord& sound,std::size_t sample,
+    const ResourceResolver& resolver,model::GameVersion game,const neoshared::bif::JobControl& job) {
+    const SceneAudioResourceKey key{engineSceneAudioResRef(sound.sounds.at(sample)),4u,sound.looping};
+    auto prepared=prepare({key},resolver,game,job);
+    if(!prepared.sounds.count(key))throw std::runtime_error("Could not load sound sample: "+std::get<0>(key)+".wav");
+    return prepared;
+}
 } // namespace neomdl::ui
