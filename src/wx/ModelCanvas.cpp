@@ -2939,6 +2939,7 @@ SceneAnimationOwner* ModelCanvas::animationOwnerForId(LightOwnerId id) {
 }
 
 bool ModelCanvas::engineOwnerAdmitted(LightOwnerId id,std::uint16_t classification) {
+    if(editorHiddenOwners_.count(id))return false;
     if(areaScene_.rooms().empty()||(classification&0x40u))return true;
     const auto& owner=*animationOwnerForId(id);
     return owner.inViewVolume()||owner.alwaysRendering();
@@ -3301,15 +3302,19 @@ void ModelCanvas::setAreaGizmo(AreaGizmoMode mode,model::Vec3 position,float hea
 }
 
 void ModelCanvas::previewAreaTrigger(std::size_t sourceIndex,model::Vec3 position,float headingDelta) {
-    auto records=areaScene_.triggers();const auto angle=headingDelta*0.01745329252f;
-    for(auto& record:records)if(record.sourceIndex==sourceIndex) {
+    previewAreaTriggers({{sourceIndex,position,headingDelta}},true);
+}
+void ModelCanvas::previewAreaTriggers(const std::vector<AreaTriggerTransform>& placements,bool showFootprint) {
+    auto records=areaScene_.triggers();
+    for(const auto& placement:placements)for(auto& record:records)if(record.sourceIndex==placement.sourceIndex) {
+        const auto angle=placement.headingDelta*0.01745329252f;const auto position=placement.position;
         for(auto& point:record.worldFootprint) {
             const auto x=point.x-record.position.x,y=point.y-record.position.y;
             point={position.x+x*std::cos(angle)-y*std::sin(angle),
                 position.y+x*std::sin(angle)+y*std::cos(angle),position.z+point.z-record.position.z};
         }
         record.position=position;
-        setAreaPolygon(record.worldFootprint,polygonVertices_);
+        if(showFootprint)setAreaPolygon(record.worldFootprint,polygonVertices_);
         if(record.runtimeInstance) {
             const auto heading=std::atan2(-record.orientation.x,record.orientation.y)+(record.templateIdentity.empty()?angle:0.0f);
             setSceneOwnerWorld(*record.runtimeInstance,gitBearingTransform(position,heading));
@@ -3359,6 +3364,7 @@ void ModelCanvas::moveAreaMarker(const std::string& path,model::Vec3 position) {
 std::optional<std::string> ModelCanvas::pickAreaMarker(wxPoint position) const {
     float best=float(FromDIP(12)),depth=sceneFarClip_;std::optional<std::string> result;
     for(const auto& marker:areaMarkers_) {
+        if(!marker.selectable)continue;
         const auto p=gizmoScreenPoint(marker.position);
         if(p.z<=pickingCamera_->nearClip||p.z>=sceneFarClip_)continue;
         const auto distance=std::max(std::abs(p.x-position.x),std::abs(p.y-position.y));
@@ -3446,11 +3452,52 @@ bool ModelCanvas::handleAreaPolygon(wxMouseEvent& event) {
     emitAreaPolygon(AreaGizmoPhase::Begin,false,int(*vertex));return true;
 }
 
+void ModelCanvas::pickAreaObject(wxPoint point,bool additive) {
+    if(const auto marker=pickAreaMarker(point)) {
+        wxCommandEvent event(EVT_AREA_MARKER_PICKED,GetId());event.SetEventObject(this);
+        event.SetString(wxString::FromUTF8(marker->c_str()));event.SetExtraLong(additive?1:0);ProcessWindowEvent(event);
+    }else {meshPick_=MeshPick{point,0.0f,{},additive,{}};Refresh(false);}
+}
+void ModelCanvas::setAreaEditorVisibility(std::set<LightOwnerId> hidden,std::set<LightOwnerId> locked,
+    std::set<LightOwnerId> rooms,float coverage,bool triggers) {
+    editorView_=true;editorHiddenOwners_=std::move(hidden);editorLockedOwners_=std::move(locked);
+    editorRoomOwners_=std::move(rooms);editorRoomCoverage_=coverage;editorTriggers_=triggers;
+    // Screen-door fading leaves engine material and environment-map rules intact.
+    constexpr unsigned pattern[4][4]={{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
+    editorRoomStipple_.fill(0);
+    for(unsigned y=0;y<32;++y)for(unsigned x=0;x<32;++x)
+        if(float(pattern[y%4][x%4])<coverage*16.0f)editorRoomStipple_[y*4+x/8]|=static_cast<unsigned char>(1u<<(x%8));
+    Refresh(false);
+}
+std::vector<model::Vec3> ModelCanvas::previewWireframe() const {
+    std::vector<model::Vec3> lines;
+    if(!document_||!pose_)return lines;
+    const auto collect=[&](const model::Model& model,const model::Pose& pose,const model::Mat4& world) {
+        for(std::size_t i=0;i<model.meshes.size();++i) {
+            const auto& mesh=model.meshes[i];const auto& node=model.nodes[mesh.nodeIndex];
+            if(!mesh.render||node.aabb||node.trigger||node.lightsaber)continue;
+            const auto& deformed=pose.deformedMeshes[i];
+            const auto transform=deformed.valid?world:model::multiply(world,pose.worldTransforms[mesh.nodeIndex]);
+            const auto vertex=[&](std::uint32_t index){return model::transformPoint(transform,deformed.valid?deformed.positions[index]:mesh.vertices[index].position);};
+            for(std::size_t j=0;j+2<mesh.indices.size();j+=3)for(unsigned edge=0;edge<3;++edge) {
+                lines.push_back(vertex(mesh.indices[j+edge]));lines.push_back(vertex(mesh.indices[j+(edge+1)%3]));
+            }
+        }
+    };
+    collect(document_->model(),*pose_,model::identityMatrix());
+    for(std::size_t i=0;i<referenceScene_.instances().size();++i) {
+        const auto& reference=referenceScene_.instances()[i];
+        if(reference.active&&reference.sceneMember)collect(document_->references()[i].model,reference.pose,reference.world);
+    }
+    return lines;
+}
+
 void ModelCanvas::setAreaPlacementPreview(std::optional<AreaPlacementPreview> preview) {
     placementPreview_=std::move(preview);Refresh(false);
 }
 
 void ModelCanvas::drawAreaEditorOverlay() {
+    if(editorView_)glDisable(GL_POLYGON_STIPPLE);
     if(areaMarkers_.empty()&&polygonPoints_.empty()&&!placementPreview_)return;
     glPushAttrib(GL_ENABLE_BIT|GL_LINE_BIT|GL_POINT_BIT|GL_CURRENT_BIT|GL_DEPTH_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);glDisable(GL_LIGHTING);glDisable(GL_TEXTURE_2D);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
@@ -3460,6 +3507,7 @@ void ModelCanvas::drawAreaEditorOverlay() {
         const auto& preview=*placementPreview_;
         glPushMatrix();glTranslatef(preview.position.x,preview.position.y,preview.position.z);
         glRotatef(preview.heading,0,0,1);glColor3f(0.25f,1,0.4f);
+        glBegin(GL_LINES);for(const auto& point:placementModel_)glVertex3f(point.x,point.y,point.z);glEnd();
         if(preview.footprint>0) {
             const auto half=preview.footprint*0.5f;
             glBegin(GL_LINE_LOOP);glVertex3f(-half,-half,0);glVertex3f(half,-half,0);glVertex3f(half,half,0);glVertex3f(-half,half,0);glEnd();
@@ -3485,9 +3533,9 @@ void ModelCanvas::drawAreaEditorOverlay() {
         glPushMatrix();glTranslatef(p.x,p.y,0);const auto unit=float(FromDIP(12))/12.0f;glScalef(unit,unit,1);
         glColor3f(0.05f,0.07f,0.09f);glBegin(GL_QUADS);
         glVertex2f(-12,-12);glVertex2f(12,-12);glVertex2f(12,12);glVertex2f(-12,12);glEnd();
-        const float colors[7][3]={{0.25f,1,0.4f},{0.4f,0.8f,1},{0.8f,0.55f,1},{1,0.65f,0.2f},{1,0.85f,0.4f},{1,0.4f,0.35f},{0.35f,1,0.85f}};
+        const float colors[8][3]={{0.25f,1,0.4f},{0.4f,0.8f,1},{0.8f,0.55f,1},{1,0.65f,0.2f},{1,0.85f,0.4f},{1,0.4f,0.35f},{0.35f,1,0.85f},{1,0.7f,0.1f}};
         const auto& color=colors[static_cast<int>(marker.kind)];
-        if(marker.path==selectedAreaMarker_)glColor3f(1,0.85f,0.15f);else glColor3fv(color);
+        if(marker.selected||marker.path==selectedAreaMarker_)glColor3f(1,0.85f,0.15f);else glColor3fv(color);
         glBegin(GL_LINE_LOOP);glVertex2f(-12,-12);glVertex2f(12,-12);glVertex2f(12,12);glVertex2f(-12,12);glEnd();
         glBegin(GL_LINES);
         switch(marker.kind) {
@@ -3506,6 +3554,7 @@ void ModelCanvas::drawAreaEditorOverlay() {
         case AreaMarkerKind::Item:
             glVertex2f(0,-9);glVertex2f(8,0);glVertex2f(8,0);glVertex2f(0,9);glVertex2f(0,9);glVertex2f(-8,0);glVertex2f(-8,0);glVertex2f(0,-9);
             glVertex2f(-8,0);glVertex2f(8,0);glVertex2f(0,-9);glVertex2f(0,9);break;
+        case AreaMarkerKind::Trigger:
         case AreaMarkerKind::Encounter:
             glVertex2f(0,-9);glVertex2f(9,8);glVertex2f(9,8);glVertex2f(-9,8);glVertex2f(-9,8);glVertex2f(0,-9);
             glVertex2f(0,-3);glVertex2f(0,3);glVertex2f(-1,5);glVertex2f(1,5);break;
@@ -3826,7 +3875,7 @@ void ModelCanvas::onPaint(wxPaintEvent&) {
         ProcessWindowEvent(selection);
         if(!areaScene_.empty()) {
             wxCommandEvent areaSelection(EVT_AREA_OWNER_PICKED,GetId());
-            areaSelection.SetEventObject(this);
+            areaSelection.SetEventObject(this);areaSelection.SetExtraLong(additive?1:0);
             areaSelection.SetString(owner?wxString::Format("%llu",static_cast<unsigned long long>(*owner)):wxString{});
             ProcessWindowEvent(areaSelection);
         }
@@ -3885,7 +3934,7 @@ void ModelCanvas::onMouse(wxMouseEvent& event) {
             } else if(const auto marker=pickAreaMarker(event.GetPosition())) {
                 meshPick_.reset();
                 wxCommandEvent selection(EVT_AREA_MARKER_PICKED,GetId());selection.SetEventObject(this);
-                selection.SetString(wxString::FromUTF8(marker->c_str()));ProcessWindowEvent(selection);
+                selection.SetString(wxString::FromUTF8(marker->c_str()));selection.SetExtraLong(event.ShiftDown()?1:0);ProcessWindowEvent(selection);
             } else {meshPick_ = MeshPick{event.GetPosition(), 0.0f, {}, event.ShiftDown(), {}};Refresh(false);}
         }
         selectionStart_.reset();
@@ -3949,6 +3998,7 @@ void ModelCanvas::onMouse(wxMouseEvent& event) {
 }
 
 void ModelCanvas::considerMeshPick(const render::MeshSubmission& submission) {
+    if(editorView_&&(!submission.lightOwner||editorLockedOwners_.count(*submission.lightOwner)||editorRoomOwners_.count(*submission.lightOwner)))return;
     const auto& mesh = *submission.mesh;
     const auto& parameters = submission.parameters;
     const auto& projection = parameters.projection.values;
@@ -4622,6 +4672,7 @@ void ModelCanvas::drawScene() {
                     return prepareSubmission(submission,parameters,error);
                 }, engineScene && (&queue==&dynamicGobQueue_ || &queue==&hologramQueue_ || &queue==&distortionQueue_)
                     ? render::OwnerDrawCompletion{[this](const auto& submissions,const auto& indices,auto& error) {
+                        if(editorView_)glDisable(GL_POLYGON_STIPPLE);
                         if(submissions[indices.front()].sceneOwner==ShadowScene::focusContainer+1u)return true;
                         return motionBlurQueue_.record(motionBlurScene_,submissions,indices,error);
                     }} : render::OwnerDrawCompletion{},
@@ -4639,6 +4690,7 @@ void ModelCanvas::drawScene() {
                     ? render::OwnerDrawBegin{[this](const auto& submission,auto&) {
                         animateRenderOwner(submission.sceneOwner-1u);return true;
                     }} : render::OwnerDrawBegin{});
+        if(editorView_)glDisable(GL_POLYGON_STIPPLE);
         bucketOkay=bucketOkay && ok;
         if(!ok && !shaderErrorReported_) {
             wxLogError("NeoMDL %s: %s", wxString::FromUTF8(label),
@@ -5212,6 +5264,11 @@ void ModelCanvas::selectSceneDynamicLights() {
 bool ModelCanvas::prepareSubmission(const render::MeshSubmission& submission,
                                     render::MeshDrawParameters& parameters,
                                     std::string& error) {
+    if(editorView_) {
+        if(editorRoomCoverage_<1.0f&&submission.lightOwner&&editorRoomOwners_.count(*submission.lightOwner)) {
+            glPolygonStipple(editorRoomStipple_.data());glEnable(GL_POLYGON_STIPPLE);
+        }else glDisable(GL_POLYGON_STIPPLE);
+    }
     if(submission.sceneOwner==ShadowScene::focusContainer+1u) {
         shadowScene_.updateFocusContainer(lightScene_);
         return true;
@@ -5334,6 +5391,7 @@ void ModelCanvas::queueAreaRooms() {
         }
     }
     for(const auto& draw:areaScene_.meshInstances(options_.showReferences,options_.danglySimulation,lastScenePlanes_,roomMovePreview_)) {
+        if(editorHiddenOwners_.count(draw.owner))continue;
         if(!draw.staticPart&&!engineOwnerAdmitted(draw.owner,draw.asset->classification))continue;
         const auto& mesh=*draw.mesh;
         const auto& node=draw.asset->nodes[mesh.nodeIndex];
@@ -5608,7 +5666,7 @@ void ModelCanvas::drawAabbDebugQueue() {
 }
 
 void ModelCanvas::drawTriggerBucket() {
-    if (!options_.previewTriggers || !triggerScene_.runtimeSupported() ||
+    if (!editorTriggers_ || !options_.previewTriggers || !triggerScene_.runtimeSupported() ||
         triggerScene_.volumes().empty()) {
         return;
     }
@@ -5647,7 +5705,7 @@ void ModelCanvas::drawTriggerBucket() {
 }
 
 bool ModelCanvas::drawTriggerHighlights(bool group) {
-    if (!options_.previewTriggers || !triggerScene_.runtimeSupported()) {
+    if (!editorTriggers_ || !options_.previewTriggers || !triggerScene_.runtimeSupported()) {
         return false;
     }
 
@@ -5905,6 +5963,7 @@ bool ModelCanvas::queueParticles(float elapsedSeconds,bool sceneAnimating,
         const auto* emitter=scheduled.emitter;
         std::vector<render::MeshSubmission> current;
         if(!emitter->active || !emitter->visible)return;
+        if(emitter->ownerIdentity&&editorHiddenOwners_.count(emitter->ownerIdentity-1u))return;
         const bool engineK1Owner=emitter->game==model::GameVersion::Kotor1 && emitter->ownerIdentity!=0u;
         if(engineK1Owner) {
             const auto owner=emitter->ownerIdentity-1u;

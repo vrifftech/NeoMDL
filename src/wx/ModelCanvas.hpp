@@ -62,8 +62,9 @@ wxDECLARE_EVENT(EVT_AREA_GIZMO, AreaGizmoEvent);
 
 struct AreaSnapSettings {float grid{},rotation{};bool walkmesh{};};
 inline constexpr std::size_t kAreaTriggerVertexLimit=255;
-enum class AreaMarkerKind {Waypoint, Sound, Camera, Entry, Item, Encounter, Store};
-struct AreaEditorMarker {std::string path;AreaMarkerKind kind;model::Vec3 position;};
+struct AreaTriggerTransform {std::size_t sourceIndex;model::Vec3 position;float headingDelta;};
+enum class AreaMarkerKind {Waypoint, Sound, Camera, Entry, Item, Encounter, Store, Trigger};
+struct AreaEditorMarker {std::string path;AreaMarkerKind kind;model::Vec3 position;bool selectable{true},selected{};};
 struct AreaPlacementPreview {model::Vec3 position;float heading{},footprint{};};
 wxDECLARE_EVENT(EVT_AREA_MARKER_PICKED, wxCommandEvent);
 class AreaPolygonEvent : public wxCommandEvent {
@@ -415,6 +416,7 @@ public:
     bool areaGizmoDragging() const noexcept {return gizmoDrag_.has_value();}
     void cancelAreaGizmo();
     void previewAreaTrigger(std::size_t sourceIndex,model::Vec3 position,float headingDelta);
+    void previewAreaTriggers(const std::vector<AreaTriggerTransform>& placements,bool showFootprint=false);
     void previewAreaCamera(std::size_t sourceIndex,model::Vec3 position);
     void previewAreaCameras(const std::vector<AreaCameraRecord>& records,std::optional<std::size_t> active={});
     void setViewerOrientation(float yaw,float pitch);
@@ -423,6 +425,11 @@ public:
     float snappedAreaHeading(float heading) const;
     void setAreaMarkers(std::vector<AreaEditorMarker> markers,std::string selected);
     void setAreaPlacementPreview(std::optional<AreaPlacementPreview> preview);
+    void pickAreaObject(wxPoint point,bool additive=false);
+    void setAreaEditorVisibility(std::set<LightOwnerId> hidden,std::set<LightOwnerId> locked,
+        std::set<LightOwnerId> rooms,float roomCoverage,bool triggers);
+    std::vector<model::Vec3> previewWireframe() const;
+    void setAreaPlacementModel(std::vector<model::Vec3> lines) {placementModel_=std::move(lines);Refresh(false);}
     void setWalkmeshLayers(std::vector<WalkmeshLayer> layers);
     void configureWalkmesh(bool visible,bool xray,WalkmeshTool tool,std::string room);
     const std::set<WalkmeshFace>& selectedWalkmeshFaces() const noexcept {return walkmeshSelection_;}
@@ -837,6 +844,11 @@ private:
     std::vector<AreaEditorMarker> areaMarkers_;
     std::string selectedAreaMarker_;
     std::optional<AreaPlacementPreview> placementPreview_;
+    std::vector<model::Vec3> placementModel_;
+    std::set<LightOwnerId> editorHiddenOwners_,editorLockedOwners_,editorRoomOwners_;
+    bool editorView_{},editorTriggers_{true};
+    float editorRoomCoverage_{1.0f};
+    std::array<unsigned char,128> editorRoomStipple_{};
     std::vector<model::Vec3> polygonPoints_;
     bool polygonVertices_{},polygonDrawing_{};
     std::optional<float> polygonPlaneZ_;
