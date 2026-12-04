@@ -326,6 +326,7 @@ public:
     void mergeSceneAudioAssets(PreparedSceneAudioPlayback);
     std::size_t addTriggerMine(PreparedTriggerMine,PreparedSceneAudioPlayback);
     void stopSceneAudio();
+    void playAreaSoundSample(AreaSoundRecord,std::size_t sample,PreparedSceneAudioPlayback);
     std::optional<ExoRandom::State> sceneAudioRandomState() const {
         return sceneAudioExo_?std::optional<ExoRandom::State>{sceneAudioExo_->state()}:std::nullopt;
     }
@@ -389,6 +390,7 @@ public:
     void pauseAreaObject(std::size_t instance,bool paused);
     void resetAreaObject(std::size_t instance);
     bool setDoorOpenState(std::size_t instance,std::uint8_t state,std::int32_t selector,std::string& error);
+    bool previewAreaObjectState(std::size_t instance,std::optional<std::uint8_t> state,std::string& error);
     void startDialogue(PreparedDialoguePlayback prepared,std::size_t entry);
     void stopDialogue();
     void chooseDialogueReply(std::size_t reply);

@@ -641,6 +641,17 @@ void ModelCanvas::stopSceneAudio() {
     sceneAudioRuntime_.clear(sceneAudioBackend());sceneAudioScheduled_=false;
     sceneAudioVoices_.clear(sceneAudioVoiceBackend());sceneAudioStatus_="Scene sound playback stopped";
 }
+void ModelCanvas::playAreaSoundSample(AreaSoundRecord sound,std::size_t sample,PreparedSceneAudioPlayback prepared) {
+    stopSceneAudio();mergeSceneAudioAssets(std::move(prepared));ensureSceneAudioProvider();updateSceneAudioListener();
+    const auto name=sound.sounds.at(sample);
+    // An explicit audition bypasses activation, time and sequencing. Voice
+    // mixing, position, volume, looping and pitch use the scene audio runtime.
+    sound.sounds={name};sound.active=true;sound.times=3;sound.interval=sound.intervalVariation=0;sound.continuous=false;
+    const SceneAudioClock clock{0,0,7200000,12,1};
+    sceneAudioRuntime_.load({std::move(sound)},clock,{[this]{return particleScene_.runtimeRandom().next();},{}},document_->model().game);
+    sceneAudioRuntime_.update(clock,sceneAudioBackend());
+    sceneAudioStatus_="Auditioning "+name+". The viewport camera is the listener.";
+}
 void ModelCanvas::ensureSceneAudioProvider() {
     if(sceneAudioProvider_)return;
     auto device=std::make_unique<SceneAudioDevice>();
@@ -1052,6 +1063,14 @@ bool ModelCanvas::setDoorOpenState(std::size_t instance,std::uint8_t state,std::
     auto* object=areaScene_.object(instance);
     auto visual=object->visualState().live();
     visual.animation=doorOpenStateAnimation(state,selector);
+    if(!areaScene_.applyObjectVisualState(instance,std::move(visual),error))return false;
+    synchronizeEngineQueries();updateSceneBounds();Refresh(false);return true;
+}
+bool ModelCanvas::previewAreaObjectState(std::size_t instance,std::optional<std::uint8_t> state,std::string& error) {
+    const auto* object=areaScene_.object(instance);auto visual=object->visualState().live();
+    if(!state)visual.animation.reset();
+    else if(object->kind()==AreaObjectKind::Door)visual.animation=doorOpenStateAnimation(*state);
+    else visual.animation=placeableServerAnimation(placeableAnimationState(*state).serverAnimation);
     if(!areaScene_.applyObjectVisualState(instance,std::move(visual),error))return false;
     synchronizeEngineQueries();updateSceneBounds();Refresh(false);return true;
 }
