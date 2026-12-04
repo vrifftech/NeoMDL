@@ -558,7 +558,7 @@ void ModelCanvas::installArea(AreaScene pending,PreparedSceneAudioPlayback sound
 }
 void ModelCanvas::clearArea() {
     setRoomConnections({});
-    cancelAreaPolygon();polygonPoints_.clear();areaMarkers_.clear();
+    cancelAreaPolygon();polygonPoints_.clear();areaMarkers_.clear();placementPreview_.reset();
     cancelAreaGizmo();gizmoMode_=AreaGizmoMode::None;
     selectedAreaOwners_.clear();
     stopDialogue();
@@ -1853,7 +1853,7 @@ void ModelCanvas::refreshMaterials() {
 
 void ModelCanvas::setDocument(const ModelDocument* document, bool preserveCamera) {
     setWalkmeshLayers({});setRoomConnections({});roomMovePreview_.reset();
-    cancelAreaPolygon();polygonPoints_.clear();areaMarkers_.clear();
+    cancelAreaPolygon();polygonPoints_.clear();areaMarkers_.clear();placementPreview_.reset();
     cancelAreaGizmo();gizmoMode_=AreaGizmoMode::None;
     selectedAreaOwners_.clear();
     selectionStart_.reset();
@@ -3446,12 +3446,33 @@ bool ModelCanvas::handleAreaPolygon(wxMouseEvent& event) {
     emitAreaPolygon(AreaGizmoPhase::Begin,false,int(*vertex));return true;
 }
 
+void ModelCanvas::setAreaPlacementPreview(std::optional<AreaPlacementPreview> preview) {
+    placementPreview_=std::move(preview);Refresh(false);
+}
+
 void ModelCanvas::drawAreaEditorOverlay() {
-    if(areaMarkers_.empty()&&polygonPoints_.empty())return;
+    if(areaMarkers_.empty()&&polygonPoints_.empty()&&!placementPreview_)return;
     glPushAttrib(GL_ENABLE_BIT|GL_LINE_BIT|GL_POINT_BIT|GL_CURRENT_BIT|GL_DEPTH_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);glDisable(GL_LIGHTING);glDisable(GL_TEXTURE_2D);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
     glDepthMask(GL_FALSE);glLineWidth(2.0f*float(GetContentScaleFactor()));
     glPushMatrix();glLoadMatrixf(cameraView_.values.data());
+    if(placementPreview_) {
+        const auto& preview=*placementPreview_;
+        glPushMatrix();glTranslatef(preview.position.x,preview.position.y,preview.position.z);
+        glRotatef(preview.heading,0,0,1);glColor3f(0.25f,1,0.4f);
+        if(preview.footprint>0) {
+            const auto half=preview.footprint*0.5f;
+            glBegin(GL_LINE_LOOP);glVertex3f(-half,-half,0);glVertex3f(half,-half,0);glVertex3f(half,half,0);glVertex3f(-half,half,0);glEnd();
+        } else {
+            glBegin(GL_LINE_LOOP);
+            for(unsigned i=0;i<32;++i) {const auto angle=float(i)*0.19634954085f;glVertex3f(std::cos(angle)*0.3f,std::sin(angle)*0.3f,0);}
+            glEnd();
+        }
+        // GIT facing is (-sin(heading), cos(heading)), so zero points along +Y.
+        glBegin(GL_LINES);glVertex3f(0,0,0);glVertex3f(0,0.65f,0);
+        glVertex3f(-0.12f,0.45f,0);glVertex3f(0,0.65f,0);glVertex3f(0.12f,0.45f,0);glVertex3f(0,0.65f,0);
+        glVertex3f(0,0,0);glVertex3f(0,0,0.3f);glEnd();glPopMatrix();
+    }
     glColor3f(1.0f,0.75f,0.15f);glBegin(polygonDrawing_?GL_LINE_STRIP:GL_LINE_LOOP);
     for(const auto& p:polygonPoints_)glVertex3f(p.x,p.y,p.z);
     glEnd();

@@ -156,6 +156,10 @@ AreaLoadPlan readAreaLoad(const std::string& area,const std::string& scope,
     environment.day.globalAmbient=engineColor("SunAmbientColor");
     environment.day.diffuse=engineColor("SunDiffuseColor");
     environment.day.fogColor=engineColor("SunFogColor");
+    // LoadProperties reads the GIT after the ARE header in both games.
+    // ReadFieldDWORD retains the ARE value when no DWORD override is present.
+    if(const auto* properties=typed<GffStruct>(gr,"AreaProperties"))
+        if(const auto overrideColor=color(*properties,"SunFogColor"))environment.day.fogColor=*overrideColor;
     environment.day.fogNear=engineFogDistance("SunFogNear");
     environment.day.fogFar=engineFogDistance("SunFogFar");
     environment.day.fogEnabled=byte(ar,"SunFogOn")!=0;
