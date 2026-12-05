@@ -1,3 +1,4 @@
+#include "core/ModelTransform.hpp"
 #include "model/Shadow.hpp"
 #include "wx/ModelCanvas.hpp"
 #include <gff/GFFFile.hpp>
@@ -2937,7 +2938,11 @@ bool ModelCanvas::advanceMainOwner(float seconds,bool evaluatePose) {
 }
 
 SceneAnimationOwner* ModelCanvas::animationOwnerForId(LightOwnerId id) {
-    if(placementOwner(id))return id==placementOwnerBase?&placementModel_->animationOwner():&placementModel_->references().animationOwner(std::size_t(id-placementOwnerBase-1u));
+    if(placementOwner(id)) {
+        const auto i=std::size_t(std::upper_bound(placementOwners_.begin(),placementOwners_.end(),id)-placementOwners_.begin()-1);
+        auto& object=*placementModels_[i].object;const auto base=placementOwners_[i];
+        return id==base?&object.animationOwner():&object.references().animationOwner(std::size_t(id-base-1u));
+    }
     if(id==mainLightOwner)return document_&&document_->hasModelOwner()?&mainAnimationOwner_:nullptr;
     for(std::size_t i=0;i<referenceScene_.instances().size();++i)
         if(id==i+1u)return &referenceScene_.animationOwner(i);
@@ -3491,36 +3496,53 @@ void ModelCanvas::setAreaEditorVisibility(std::set<LightOwnerId> hidden,std::set
     Refresh(false);
 }
 bool ModelCanvas::placementOwner(LightOwnerId id) const {
-    return placementModel_&&id>=placementOwnerBase&&id-placementOwnerBase<=placementModel_->document()->references().size();
+    return id>=placementOwnerBase&&id-placementOwnerBase<placementOwnerCount_;
 }
 void ModelCanvas::setAreaPlacementModel(std::shared_ptr<AreaObject> model) {
-    if(placementModel_) {
-        const auto& document=*placementModel_->document();
+    std::vector<AreaPlacementModel> models;if(model)models.push_back({std::move(model),{}});
+    setAreaPlacementModels(std::move(models));
+}
+void ModelCanvas::setAreaPlacementModels(std::vector<AreaPlacementModel> models,std::vector<std::vector<model::Vec3>> outlines) {
+    for(std::size_t n=0;n<placementModels_.size();++n) {
+        auto& object=*placementModels_[n].object;const auto& document=*object.document();
         for(const auto& mesh:document.model().meshes)meshRenderer_.retireGeometry(&mesh);
         for(const auto& reference:document.references())for(const auto& mesh:reference.model.meshes)meshRenderer_.retireGeometry(&mesh);
-        for(const auto& saber:placementModel_->lightsabers().instances()) {
+        for(const auto& saber:object.lightsabers().instances()) {
             meshRenderer_.retireGeometry(&saber->staticMesh);meshRenderer_.retireGeometry(&saber->movingMesh);
         }
-        releaseParticleResources(placementModel_->particles());
+        releaseParticleResources(object.particles());
         for(std::size_t i=0;i<=document.references().size();++i) {
-            lightScene_.removeOwner(placementOwnerBase+i);ownerLightSpheres_.erase(placementOwnerBase+i);
+            lightScene_.removeOwner(placementOwners_[n]+i);ownerLightSpheres_.erase(placementOwners_[n]+i);
         }
     }
-    placementModel_=std::move(model);placementPreview_.reset();shaderErrorReported_=false;Refresh(false);
+    placementModels_=std::move(models);placementOutlines_=std::move(outlines);placementOwners_.clear();placementOwnerCount_=0;
+    for(const auto& placed:placementModels_) {
+        placementOwners_.push_back(placementOwnerBase+placementOwnerCount_);placementOwnerCount_+=placed.object->document()->references().size()+1;
+    }
+    placementPreview_.reset();shaderErrorReported_=false;Refresh(false);
 }
 void ModelCanvas::setAreaPlacementPreview(std::optional<AreaPlacementPreview> preview) {
     placementPreview_=std::move(preview);
-    if(placementPreview_&&placementModel_)
-        placementModel_->setFrame(gitBearingFrame(placementPreview_->position,placementPreview_->heading*(3.14159265358979323846f/180.0f)));
+    if(placementPreview_) {
+        const auto rotation=planarTransform(placementPreview_->heading);
+        for(const auto& placed:placementModels_) {
+            auto frame=placed.frame;frame.position=rotation.direction(frame.position);
+            frame.position.x+=placementPreview_->position.x;frame.position.y+=placementPreview_->position.y;frame.position.z+=placementPreview_->position.z;
+            frame.orientation=rotation.facing(frame.orientation);placed.object->setFrame(frame);
+        }
+    }
     Refresh(false);
 }
 void ModelCanvas::queueAreaPlacementModel() {
-    if(!placementPreview_||!placementModel_)return;
-    const auto& object=*placementModel_;const auto& document=*object.document();
+    if(placementPreview_)for(std::size_t n=0;n<placementModels_.size();++n)
+        queueAreaPlacementModel(*placementModels_[n].object,placementOwners_[n]);
+}
+void ModelCanvas::queueAreaPlacementModel(const AreaObject& object,LightOwnerId owner) {
+    const auto& document=*object.document();
     const OwnerVisualEffects ordinaryEffects;
     const auto append=[&](const model::Model& asset,const model::Pose& pose,const model::Mat4& world,
             const model::EngineFrame& frame,const SceneAnimationOwner& animation,std::optional<std::size_t> reference) {
-        const auto id=placementOwnerBase+(reference?*reference+1u:0u);
+        const auto id=owner+(reference?*reference+1u:0u);
         const auto* effects=object.ownerVisualEffects(reference);
         const auto bucket=engineOwnerBucket(asset,effects?*effects:ordinaryEffects);
         auto* queue=&dynamicGobQueue_;
@@ -3572,6 +3594,9 @@ void ModelCanvas::drawAreaEditorOverlay() {
         const auto& preview=*placementPreview_;
         glPushMatrix();glTranslatef(preview.position.x,preview.position.y,preview.position.z);
         glRotatef(preview.heading,0,0,1);glColor3f(0.25f,1,0.4f);
+        for(const auto& outline:placementOutlines_) {
+            glBegin(GL_LINE_STRIP);for(const auto& point:outline)glVertex3f(point.x,point.y,point.z);glEnd();
+        }
         if(preview.footprint>0) {
             const auto half=preview.footprint*0.5f;
             glBegin(GL_LINE_LOOP);glVertex3f(-half,-half,0);glVertex3f(half,-half,0);glVertex3f(half,half,0);glVertex3f(-half,half,0);glEnd();
@@ -4425,8 +4450,8 @@ void ModelCanvas::drawScene() {
     // procedural texture controllers consume the same process RNG.
     grassError_.clear();particleError_.clear();
     const auto frameElapsed=pendingSceneElapsed_;pendingSceneElapsed_=0;
-    if(placementPreview_&&placementModel_)
-        placementModel_->advancePose(float(frameElapsed),{true,options_.danglySimulation,false,options_.showReferences});
+    if(placementPreview_)for(const auto& placed:placementModels_)
+        placed.object->advancePose(float(frameElapsed),{true,options_.danglySimulation,false,options_.showReferences});
     auto sceneAnimation=particleScene_.sceneAnimation();
     sceneAnimation->beginRender(frameElapsed);
     struct RenderScope {
@@ -4496,8 +4521,8 @@ void ModelCanvas::drawScene() {
         for(const auto& name:resource.textureLoadOrder())registerTexture(name);
     };
     registerDocument(*document_);
-    if(placementPreview_&&placementModel_) {
-        retainParticleTextures(placementModel_->particles());registerDocument(*placementModel_->document());
+    if(placementPreview_)for(const auto& placed:placementModels_) {
+        retainParticleTextures(placed.object->particles());registerDocument(*placed.object->document());
     }
     for(const auto* scene:emitterScenes) {
         if(scene->document()&&scene!=&particleScene_)registerDocument(*scene->document());
@@ -5080,11 +5105,12 @@ void ModelCanvas::configurePreviewLights(const std::vector<neomdl::model::Mat4>&
                 if(ref.active&&ref.sceneMember)registerOwner(object->ownerId(i),ref.world,ref.animationOwner);
             }
         }
-        if(placementPreview_&&placementModel_) {
-            registerOwner(placementOwnerBase,placementModel_->world(),placementModel_->animationOwner());
-            if(options_.showReferences)for(std::size_t i=0;i<placementModel_->references().instances().size();++i) {
-                const auto& reference=placementModel_->references().instances()[i];
-                if(reference.active&&reference.sceneMember)registerOwner(placementOwnerBase+i+1u,reference.world,reference.animationOwner);
+        if(placementPreview_)for(std::size_t n=0;n<placementModels_.size();++n) {
+            auto& object=*placementModels_[n].object;
+            registerOwner(placementOwners_[n],object.world(),object.animationOwner());
+            if(options_.showReferences)for(std::size_t i=0;i<object.references().instances().size();++i) {
+                const auto& reference=object.references().instances()[i];
+                if(reference.active&&reference.sceneMember)registerOwner(placementOwners_[n]+i+1u,reference.world,reference.animationOwner);
             }
         }
         if(document_->hasModelOwner())registerOwner(mainLightOwner,referenceScene_.mainWorld(),mainAnimationOwner_);
@@ -6172,8 +6198,10 @@ void ModelCanvas::queueLightsabers() {
     for(const auto& object:areaScene_.objects())
         sources.push_back({&object->lightsabers(),object->document().get(),&object->pose(),
             &object->references(),object.get()});
-    if(placementPreview_&&placementModel_)sources.push_back({&placementModel_->lightsabers(),placementModel_->document().get(),
-        &placementModel_->pose(),&placementModel_->references(),placementModel_.get(),nullptr,placementOwnerBase});
+    if(placementPreview_)for(std::size_t n=0;n<placementModels_.size();++n) {
+        auto& object=*placementModels_[n].object;
+        sources.push_back({&object.lightsabers(),object.document().get(),&object.pose(),&object.references(),&object,nullptr,placementOwners_[n]});
+    }
     const auto chunkOwners=collectParticleChunkOwners(&particleScene_,areaScene_,options_.showReferences);
     std::vector<const ParticleScene*> chunkScenes;
     for(const auto* root:particleScenes())root->appendActiveChunkScenes(chunkScenes);
