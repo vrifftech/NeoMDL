@@ -66,6 +66,7 @@ struct AreaTriggerTransform {std::size_t sourceIndex;model::Vec3 position;float 
 enum class AreaMarkerKind {Waypoint, Sound, Camera, Entry, Item, Encounter, Store, Trigger};
 struct AreaEditorMarker {std::string path;AreaMarkerKind kind;model::Vec3 position;bool selectable{true},selected{};};
 struct AreaPlacementPreview {model::Vec3 position;float heading{},footprint{};};
+struct AreaPlacementModel {std::shared_ptr<AreaObject> object;model::EngineFrame frame;};
 wxDECLARE_EVENT(EVT_AREA_MARKER_PICKED, wxCommandEvent);
 class AreaPolygonEvent : public wxCommandEvent {
 public:
@@ -431,6 +432,7 @@ public:
     void setAreaEditorVisibility(std::set<LightOwnerId> hidden,std::set<LightOwnerId> locked,
         std::set<LightOwnerId> rooms,float roomCoverage,bool triggers);
     void setAreaPlacementModel(std::shared_ptr<AreaObject> model);
+    void setAreaPlacementModels(std::vector<AreaPlacementModel> models,std::vector<std::vector<model::Vec3>> outlines={});
     void setWalkmeshLayers(std::vector<WalkmeshLayer> layers);
     void configureWalkmesh(bool visible,bool xray,WalkmeshTool tool,std::string room);
     const std::set<WalkmeshFace>& selectedWalkmeshFaces() const noexcept {return walkmeshSelection_;}
@@ -647,6 +649,7 @@ private:
     void emitAreaGizmo(AreaGizmoPhase phase);
     void queueAreaRooms();
     void queueAreaPlacementModel();
+    void queueAreaPlacementModel(const AreaObject&,LightOwnerId);
     bool placementOwner(LightOwnerId owner) const;
     bool prepareSubmission(const render::MeshSubmission& submission,
                            render::MeshDrawParameters& parameters, std::string& error);
@@ -847,7 +850,10 @@ private:
     std::vector<AreaEditorMarker> areaMarkers_;
     std::string selectedAreaMarker_;
     std::optional<AreaPlacementPreview> placementPreview_;
-    std::shared_ptr<AreaObject> placementModel_;
+    std::vector<AreaPlacementModel> placementModels_;
+    std::vector<LightOwnerId> placementOwners_;
+    std::size_t placementOwnerCount_{};
+    std::vector<std::vector<model::Vec3>> placementOutlines_;
     static constexpr LightOwnerId placementOwnerBase = 0xfffffff100000000ull;
     std::set<LightOwnerId> editorHiddenOwners_,editorLockedOwners_,editorRoomOwners_;
     bool editorView_{},editorTriggers_{true};
