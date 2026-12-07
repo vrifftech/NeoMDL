@@ -329,6 +329,7 @@ public:
     // Snapshot on the UI thread, populate the returned CPU scene on a worker,
     // then install on the UI thread after the worker has joined.
     AreaScene prepareAreaLoad();
+    void updateAreaPlacementTransforms(const neogff::GffStruct& git);
     void installArea(AreaScene pending,PreparedSceneAudioPlayback sounds={},bool preserveCamera=false);
     void clearArea();
     void configureSceneAudio(std::optional<ExoRandom::State> capturedState);
@@ -402,9 +403,17 @@ public:
     void resetAreaObject(std::size_t instance);
     bool setDoorOpenState(std::size_t instance,std::uint8_t state,std::int32_t selector,std::string& error);
     bool previewAreaObjectState(std::size_t instance,std::optional<std::uint8_t> state,std::string& error);
-    void startDialogue(PreparedDialoguePlayback prepared,std::size_t entry);
+    void startDialogue(PreparedDialoguePlayback prepared,std::size_t entry,neoshared::dlg::NodeKind kind=neoshared::dlg::NodeKind::Entry);
     void stopDialogue();
+    void setDialoguePaused(bool paused);
+    void endDialoguePlayback();
+    void stepDialogue();
     void chooseDialogueReply(std::size_t reply);
+    void replayDialogueNode(neoshared::dlg::NodeKind kind,std::size_t index);
+    void setDialogueConditionEvaluator(DialogueRuntime::ConditionEvaluator evaluator) {dialogueRuntime_.setConditionEvaluator(std::move(evaluator));}
+    void resumeDialogueConditions();
+    void completeDialogueActions() {dialogueRuntime_.completeExternalActions();}
+    void setDialogueNodeHandler(std::function<void(std::size_t)> handler) {dialogueNodeHandler_=std::move(handler);}
     bool dialogueFading() const noexcept {return dialogueFade_.fading();}
     const DialogueRuntime& dialogue() const noexcept {return dialogueRuntime_;}
     std::vector<std::string> takeDialogueMessages();
@@ -724,6 +733,9 @@ private:
     bool loading_{};
     PreparedDialoguePlayback dialogueAssets_;
     DialogueRuntime dialogueRuntime_;
+    DialogueSpeechState dialogueInitialSpeech_;
+    bool dialoguePaused_{};
+    std::function<void(std::size_t)> dialogueNodeHandler_;
     neoshared::audio::AudioPlayback dialogueAudio_;
     ReferenceScene dialogueCameraReferences_;
     model::AnimationRuntime dialogueCameraAnimation_;
@@ -831,6 +843,7 @@ private:
     std::uint64_t poseRevision_{};
     bool pendingGpuReset_{true};
     bool shaderErrorReported_{};
+    bool glStateInitialized_{};
     bool glInitialized_{};
     bool draggingRotate_{};
     bool draggingPan_{};

@@ -71,6 +71,7 @@ struct AreaTriggerRecord {
 // Server geometry is sent with an unsigned-byte count. The client retains that
 // prefix and raises its Z by 0.05 before creating either visual representation.
 std::vector<model::Vec3> engineTriggerClientFootprint(const std::vector<model::Vec3>& worldFootprint);
+model::Vec3 engineTriggerClientCenter(const std::vector<model::Vec3>& worldFootprint);
 
 // K2 GIT CameraList entry loaded by CSWSArea::LoadPlaceableCameras. Pitch,
 // height and microphone range are retained dialogue-camera inputs; they are not

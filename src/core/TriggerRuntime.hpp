@@ -265,6 +265,8 @@ public:
     void advanceServer(std::uint32_t elapsedMilliseconds=0u);
     std::vector<TriggerMineRequest> takeServerRequests();
     void loadObjectTraps(const std::vector<AreaObjectTrapRecord>&,const ResourceResolver&);
+    void moveMine(std::size_t sourceIndex,model::Vec3 position,model::Vec3 clientPosition);
+    void moveObjectTrap(TrapObjectTarget,model::Vec3 position);
     bool flagObjectTrap(TrapObjectTarget,std::uint8_t value);
     bool setObjectTrapId(TrapObjectTarget,std::uint64_t objectId);
     bool captureObjectLock(TrapObjectTarget,const AreaObjectTrapRecord&);

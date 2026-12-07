@@ -1,4 +1,5 @@
 #include "core/AreaLoad.hpp"
+#include "core/AreaScene.hpp"
 #include "core/AreaLoadTables.hpp"
 #include <gff/GFFFile.hpp>
 #include <twoda/TwoDAFile.hpp>
@@ -99,6 +100,62 @@ void creatureVisual(AreaPlacement& placement,const GffStruct& data,bool template
     placement.creatureAppearance=std::move(appearance);
 }
 }
+void AreaScene::updatePlacementTransforms(const neogff::GffStruct& git) {
+    const auto entry=[&](const char* name,std::size_t index)->const neogff::GffStruct& {
+        const auto* list=typed<neogff::GffList>(git,name);
+        require(list&&index<list->count(),"placement list changed during a transform");
+        return *list->GetStruct(index);
+    };
+    // Decode before changing live owners so malformed coordinates cannot leave
+    // half of a selected group moved.
+    auto placements=placements_;auto triggers=triggers_;auto cameras=cameras_;auto sounds=sounds_;
+    for(auto& p:placements) {
+        const auto& record=entry(p.kind==AreaObjectKind::Creature?"Creature List":
+            p.kind==AreaObjectKind::Door?"Door List":"Placeable List",p.sourceIndex);
+        if(p.kind==AreaObjectKind::Creature)
+            p.frame=gitCreatureFrame({number(record,"XPosition"),number(record,"YPosition"),number(record,"ZPosition")},
+                {number(record,"XOrientation"),number(record,"YOrientation"),number(record,"ZOrientation")});
+        else p.frame=gitBearingFrame({number(record,"X"),number(record,"Y"),number(record,"Z")},number(record,"Bearing"));
+        p.world=model::nodeTransform(p.frame.position,p.frame.orientation);
+        if(p.trap)p.trap->position=p.frame.position;
+    }
+    std::map<std::size_t,model::Vec3> mineCenters;
+    for(auto& trigger:triggers) {
+        const auto& record=entry("TriggerList",trigger.sourceIndex);
+        trigger.position={number(record,"XPosition"),number(record,"YPosition"),number(record,"ZPosition")};
+        if(trigger.templateIdentity.empty())
+            trigger.orientation={number(record,"XOrientation"),number(record,"YOrientation"),number(record,"ZOrientation")};
+        if(const auto* geometry=typed<neogff::GffList>(record,"Geometry")) {
+            trigger.localFootprint.clear();trigger.worldFootprint.clear();
+            for(const auto& point:geometry->allStructs()) {
+                const model::Vec3 local{number(*point,"PointX"),number(*point,"PointY"),number(*point,"PointZ")};
+                trigger.localFootprint.push_back(local);
+                trigger.worldFootprint.push_back({local.x+trigger.position.x,local.y+trigger.position.y,local.z+trigger.position.z});
+            }
+        }
+        if(trigger.runtimeInstance)mineCenters.emplace(trigger.sourceIndex,engineTriggerClientCenter(trigger.worldFootprint));
+    }
+    for(auto& camera:cameras) {
+        const auto& record=entry("CameraList",camera.sourceIndex);
+        camera.position=position(record,"Position");camera.orientation=orientation(record,"Orientation");
+    }
+    for(auto& sound:sounds) {
+        const auto& record=entry("SoundList",sound.sourceIndex);
+        sound.position={number(record,"XPosition"),number(record,"YPosition"),number(record,"ZPosition")};
+    }
+    placements_=std::move(placements);triggers_=std::move(triggers);cameras_=std::move(cameras);sounds_=std::move(sounds);
+    for(const auto& p:placements_) {
+        if(p.runtimeInstance)object(*p.runtimeInstance)->setWorld(p.world);
+        if(p.trap)triggerRuntime_.moveObjectTrap(p.trap->target,p.trap->position);
+    }
+    for(const auto& trigger:triggers_)if(trigger.runtimeInstance) {
+        const auto center=mineCenters.at(trigger.sourceIndex);
+        object(*trigger.runtimeInstance)->setWorld(model::nodeTransform(center,{}));
+        triggerRuntime_.moveMine(trigger.sourceIndex,trigger.position,center);
+    }
+    synchronizeObjectTargets();
+}
+
 model::EngineFrame gitBearingFrame(model::Vec3 p,float bearing) {
     require(std::isfinite(p.x)&&std::isfinite(p.y)&&std::isfinite(p.z)&&std::isfinite(bearing),"non-finite placement");
     return {p,{0,0,std::sin(bearing*.5f),std::cos(bearing*.5f)}};

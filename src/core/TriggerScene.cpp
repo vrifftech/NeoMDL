@@ -36,6 +36,17 @@ std::vector<m::Vec3> engineTriggerClientFootprint(const std::vector<m::Vec3>& po
     return result;
 }
 
+model::Vec3 engineTriggerClientCenter(const std::vector<model::Vec3>& footprint) {
+    const auto points=engineTriggerClientFootprint(footprint);
+    auto minimum=points.at(0),maximum=minimum;
+    for(const auto& p:points) {
+        minimum={std::min(minimum.x,p.x),std::min(minimum.y,p.y),std::min(minimum.z,p.z)};
+        maximum={std::max(maximum.x,p.x),std::max(maximum.y,p.y),std::max(maximum.z,p.z)};
+    }
+    return {minimum.x+(maximum.x-minimum.x)*0.5f,
+        minimum.y+(maximum.y-minimum.y)*0.5f,minimum.z+(maximum.z-minimum.z)*0.5f};
+}
+
 void TriggerScene::setDocument(const ModelDocument* document) {
     document_ = document;
     reset();

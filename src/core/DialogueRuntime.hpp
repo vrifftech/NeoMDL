@@ -70,8 +70,11 @@ public:
     // voice timings must not overwrite the owner's retained engine deadline.
     void setActiveNodeTiming(DialogueNodeTiming timing);
     void begin(std::size_t entryIndex);
+    void beginNode(neoshared::dlg::NodeKind kind,std::size_t index);
     void advance(const DialoguePlaybackFeedback& feedback);
     void chooseReply(std::size_t replyIndex);
+    // Authoring walkthrough step: bypass timing, but never script decisions.
+    void step();
     using ConditionEvaluator=std::function<std::optional<bool>(const neoshared::dlg::Link&)>;
     void setConditionEvaluator(ConditionEvaluator evaluator) {conditionEvaluator_=std::move(evaluator);}
     void resumeConditions();

@@ -181,8 +181,19 @@ const std::string& k1BumpFragment(const MeshDrawParameters& p) {
     return fogFragment(k1_programs::bumpFragment(p.material.engineHardware.atiFragmentShaders,
         selectedPath(p)==Path::NormalMapped),p.fog.mode);
 }
-const std::string lightmapBumpVertex=std::string(k1_programs::Bump)+
-    "MOV result.texcoord[4], vertex.attrib[9];\n";
+const std::string& lightmapBumpVertex(bool specular) {
+    static const std::array<std::string,2> sources=[] {
+        std::array<std::string,2> result{{k1_programs::Bump,k1_programs::Bump}};
+        // cBumpMapSpecularVP normalizes R0 before DST. Its attenuation uses
+        // distance, while cBumpMapDiffuseVP retains squared distance there.
+        const std::string normalize="MUL   vReg10, vReg10, vLength.w;\n";
+        result[1].erase(result[1].find(normalize),normalize.size());
+        result[1].insert(result[1].find("DST vTemp"),normalize);
+        for(auto& source:result)source+="MOV result.texcoord[4], vertex.attrib[9];\n";
+        return result;
+    }();
+    return sources[specular?1:0];
+}
 const std::string& lightmapBumpFragment(bool specular,model::FogMode fog) {
     static const std::array<std::string,2> sources=[] {
         std::array<std::string,2> result;
@@ -195,7 +206,7 @@ const std::string& lightmapBumpFragment(bool specular,model::FogMode fog) {
                 "TEX base, fragment.texcoord[3], texture[3], 2D;\n"
                 "MAD normal.xyz, normal, 2.0, -1.0;\nMAD direction.xyz, direction, 2.0, -1.0;\n"
                 "DP3_SAT amount.x, normal, direction;\n"
-                "MUL value.rgb, fragment.color.secondary, lightColor;\n";
+                "MUL_SAT value.rgb, fragment.color.secondary, lightColor;\n";
             if(specular)result[specular]+=
                 "MUL lightmap.rgb, lightmap, base;\n"
                 "MAD_SAT lightmap.rgb, fragment.color.primary, base, lightmap;\n"
@@ -256,7 +267,9 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
         std::min(p.lightCount,p.lights.size())),error))return false;
     switch(unwrappedPath(path)) {
     case Path::LightMapped: return i.program(a,FP,selectedLightmapFragment(p,p.fog.mode),error)!=0;
-    case Path::EnvironmentMapped: return i.program(a,FP,environmentFragment(p,false),error)!=0;
+    case Path::EnvironmentMapped:
+        return !p.material.engineHardware.nv1xLevelShaders ||
+            i.program(a,FP,environmentFragment(p,false),error)!=0;
     case Path::EMLM:return i.program(a,FP,environmentFragment(p,true),error)!=0;
     case Path::EMBM:
         return i.program(a,VP,litStandard(i,p),error)&&
@@ -268,7 +281,7 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
     case Path::NormalMapped: {
         const auto lights=bumpBaseLights(p);
         if(p.material.useLightmap&&!p.skinBumpLights.empty())
-            return i.program(a,VP,i.lightProgram(lightmapBumpVertex,lights.data(),lights.size()),error)&&
+            return i.program(a,VP,i.lightProgram(lightmapBumpVertex(selectedPath(p)==Path::LightMappedBumpSpecular),lights.data(),lights.size()),error)&&
                 i.program(a,FP,lightmapBumpFragment(selectedPath(p)==Path::LightMappedBumpSpecular,p.fog.mode),error);
         if(p.material.engineGame==material::EngineMaterialGame::Kotor1)
             return i.program(a,VP,i.lightProgram(path==Path::NormalMapped?k1_programs::Normal:k1_programs::Bump,
@@ -371,6 +384,8 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
     x.TexEnvi(0x2300,0x2200,0x2100);
     const auto selected=selectedPath(p);
     const auto path=unwrappedPath(selected);
+    const bool environmentShader=path==Path::EMLM ||
+        (path==Path::EnvironmentMapped&&p.material.engineHardware.nv1xLevelShaders);
     const auto vertex=ordinaryVertexProgram(selected);
     if(!vertex.empty()) {
         // Render*VP enables Standard/Cube, then calls the same fixed helper.
@@ -382,10 +397,10 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
         constants[15]={{0,0,1,0}};
         if(!vp(i.lightProgram(vertex,p.lights.data(),std::min(p.lightCount,p.lights.size()))))return false;
     }
-    if(path==Path::LightMapped||path==Path::EnvironmentMapped||path==Path::EMLM||
+    if(path==Path::LightMapped||environmentShader||
        ((path==Path::LightMappedBumpSpecular||path==Path::LightMappedBumpDiffuse)&&p.skinBumpLights.empty()))
         state.fixedSecondTexture=true;
-    if(path==Path::EnvironmentMapped||path==Path::EMLM)state.fixedEnvironmentMap=true;
+    if(environmentShader)state.fixedEnvironmentMap=true;
     if(path==Path::Flat||path==Path::BumpmapFallback) {
         if(path==Path::BumpmapFallback){a.Disable(g::AlphaTest);blend(g::One,g::Zero);}
         else if(p.material.renderPath==Path::BumpMapped||p.material.renderPath==Path::NormalMapped)
@@ -394,6 +409,26 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
         if(path==Path::BumpmapFallback){blend(g::SrcAlpha,g::OneMinusSrcAlpha);a.Enable(g::AlphaTest);}
     }
     else if(path==Path::LightMapped){blend(g::SrcAlpha,g::OneMinusSrcAlpha);uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(selectedLightmapFragment(p,p.fog.mode)))return false;draw();}
+    else if(path==Path::EnvironmentMapped&&!p.material.engineHardware.nv1xLevelShaders) {
+        // RenderEnvironmentMapped's default two-pass route draws the lit
+        // environment first, then blends diffuse over it using texture alpha.
+        a.Disable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
+        texgen(0);
+        if(!bind(0,p.environmentCube,p.environmentTexture,true))return false;
+        draw();
+        a.ActiveTexture(g::Texture0);
+        x.MatrixMode(0x1702);
+        const auto matrix=p.textureAngleDegrees!=0?engineTextureRotation(p.textureAngleDegrees):state.textureMatrix(0);
+        x.LoadMatrixf(matrix.values.data());x.MatrixMode(ModelView);
+        for(unsigned axis=0;axis<3;++axis)a.Disable(0x0c60+axis);
+        a.Disable(g::TextureCube);
+        if(!bind(0,false,p.diffuseTexture,true))return false;
+        draw();
+        if(p.material.engineHardware.cubeMap) {
+            a.BindTexture(g::TextureCube,0);state.bind(0,true,0);
+        }
+        a.Enable(g::AlphaTest);
+    }
     else if(path==Path::EnvironmentMapped||path==Path::EMLM){const bool lm=path==Path::EMLM;a.Disable(g::AlphaTest);if(lm)uv(1,true);if(!bind(0,false,p.diffuseTexture,true)||!bind(lm?2:1,p.environmentCube,p.environmentTexture,true))return false;if(lm&&!bind(1,p.lightmapCube,p.lightmapTexture,true))return false;texgen(lm?2:1);state.fragmentConstants[0]={{1,1,1,p.material.environmentOpacity}};if(!fp(environmentFragment(p,lm)))return false;draw();a.Enable(g::AlphaTest);}
     else if(path==Path::NV1xEMLM){
         // Engine NV1x caller excludes owned parts, then issues26/32/21/32.
@@ -510,7 +545,7 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
                         (path==Path::LightMappedBumpDiffuse?1.0f:p.material.engineDiffuseBumpIntensity);
                 }
                 state.fragmentConstants[0][3]=state.fragmentConstants[1][3]=1;
-                const auto& vertex=combined?i.lightProgram(lightmapBumpVertex,baseLights.data(),baseLights.size()):
+                const auto& vertex=combined?i.lightProgram(lightmapBumpVertex(path==Path::LightMappedBumpSpecular),baseLights.data(),baseLights.size()):
                     k1?i.lightProgram(normal?k1_programs::Normal:k1_programs::Bump,baseLights.data(),baseLights.size()):bumpVertex;
                 const auto& fragment=combined?lightmapBumpFragment(path==Path::LightMappedBumpSpecular,p.fog.mode):
                     k1?k1BumpFragment(p):fixedFogFragment(FixedFragment::Bump,p.fog.mode);
@@ -524,7 +559,7 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
     }
 
     // These helpers finish with dispatcher32/37, retaining the bound program.
-    if(path==Path::LightMapped||path==Path::EnvironmentMapped||path==Path::EMLM||
+    if(path==Path::LightMapped||environmentShader||
        ((path==Path::LightMappedBumpSpecular||path==Path::LightMappedBumpDiffuse)&&p.skinBumpLights.empty()))
         state.finishFragmentCommand(path==Path::EMLM?37u:32u,true);
     state.alphaTestEnabled=a.IsEnabled(g::AlphaTest)!=0;

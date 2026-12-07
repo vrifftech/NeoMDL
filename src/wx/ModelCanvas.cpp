@@ -455,8 +455,7 @@ void drawTriggerScreenOverlay(
 
 ModelCanvas::ModelCanvas(wxWindow* parent)
     : wxGLCanvas(parent, wxID_ANY, canvasAttributes(), wxDefaultPosition, wxDefaultSize,
-                 wxFULL_REPAINT_ON_RESIZE | wxBORDER_NONE),
-      context_(std::make_unique<wxGLContext>(this)) {
+                 wxFULL_REPAINT_ON_RESIZE | wxBORDER_NONE) {
     SetBackgroundStyle(wxBG_STYLE_PAINT);
     Bind(wxEVT_PAINT, &ModelCanvas::onPaint, this);
     Bind(wxEVT_SIZE, &ModelCanvas::onSize, this);
@@ -478,7 +477,7 @@ ModelCanvas::ModelCanvas(wxWindow* parent)
 
 ModelCanvas::~ModelCanvas() {
     releaseChunkCallbacks();
-    if (context_ && IsShownOnScreen() && SetCurrent(*context_)) {
+    if (glInitialized_ && context_ && IsShownOnScreen() && SetCurrent(*context_)) {
         clearGpuTextures();
         meshRenderer_.shutdown();
     }
@@ -558,6 +557,17 @@ void ModelCanvas::installArea(AreaScene pending,PreparedSceneAudioPlayback sound
     if (!preserveCamera) frameModel();
     Refresh(false);
 }
+void ModelCanvas::updateAreaPlacementTransforms(const neogff::GffStruct& git) {
+    areaScene_.updatePlacementTransforms(git);
+    std::string error;
+    if(!triggerScene_.replaceAreaTriggers(areaScene_.triggers(),error))throw std::runtime_error(error);
+    const auto activeCamera=cameraScene_.activeAreaCameraIndex();
+    if(!cameraScene_.setAreaCameras(areaScene_.cameras(),error))throw std::runtime_error(error);
+    if(activeCamera)cameraScene_.activateAreaCamera(*activeCamera);
+    if(!synchronizeEngineQueries())throw std::runtime_error(sceneQueryError_);
+    synchronizeShadowCasters();updateSceneBounds();++sceneEffects_.historyEpoch;Refresh(false);
+}
+
 void ModelCanvas::clearArea() {
     cancelAreaObjectPress();areaObjectEditing_=areaObjectMove_=areaObjectRotate_=false;
     setRoomConnections({});
@@ -911,7 +921,7 @@ void ModelCanvas::synchronizeWorldPause() {
     // Client SetPauseState invokes PauseScene/PlayScene as well as changing
     // timer admission; the clock retains those engine transition results.
     particleScene_.sceneAnimation()->setAnimating(
-        !worldPlaybackSettings_.paused&&!worldClock_.worldPaused());
+        !worldPlaybackSettings_.paused&&!dialoguePaused_&&!worldClock_.worldPaused());
 }
 void ModelCanvas::synchronizeWorldClockCreatures() {
     std::set<HitOwnerId> current;
@@ -1078,13 +1088,13 @@ bool ModelCanvas::previewAreaObjectState(std::size_t instance,std::optional<std:
     synchronizeEngineQueries();updateSceneBounds();Refresh(false);return true;
 }
 
-void ModelCanvas::startDialogue(PreparedDialoguePlayback prepared,std::size_t entry) {
+void ModelCanvas::startDialogue(PreparedDialoguePlayback prepared,std::size_t entry,neoshared::dlg::NodeKind kind) {
     stopDialogue();
     dialoguePreviousCamera_=cameraScene_.activeAttachment();
     dialoguePreviousAreaCamera_=cameraScene_.activeAreaCameraIndex();dialogueSavedCamera_=true;
     dialogueCameraFov_=kK2CameraDefaultViewAngle;
     dialogueRuntime_.setDialogue(std::move(prepared.dialogue),std::move(prepared.timing),document_->model().game);
-    dialogueAssets_=std::move(prepared);
+    dialogueAssets_=std::move(prepared);dialogueInitialSpeech_=dialogueAssets_.speech;
     std::vector<std::uint32_t> angles;
     for(const auto& line:dialogueRuntime_.dialogue().lines)angles.push_back(line.camera.angle.value_or(0));
     dialogueCameraSequence_.initialize(resourceKey(neoshared::pathToUtf8(dialogueRuntime_.dialogue().source.stem())),std::move(angles),document_->model().game);
@@ -1128,9 +1138,35 @@ void ModelCanvas::startDialogue(PreparedDialoguePlayback prepared,std::size_t en
         dialogueCameraReferences_.setOwnerSceneMember(true);
     }
     dialogueRuntime_.setWorldTime(worldClock_.worldTime(),worldClock_.dayMilliseconds());
-    dialogueRuntime_.begin(entry);dispatchDialogueEvents();advanceDialogue();Refresh(false);
+    dialogueRuntime_.beginNode(kind,entry);dispatchDialogueEvents();advanceDialogue();Refresh(false);
+}
+void ModelCanvas::endDialoguePlayback() {
+    dialogueAudio_.stop();resumeDialogueAudio_=false;
+    if(dialogueLipSpeakerBound_)stopLipSync(dialogueLipSpeaker_);
+    dialogueLipSpeakerBound_=false;dialogueMainLip_=false;
+    dialogueRuntime_.stop();dispatchDialogueEvents();
+}
+void ModelCanvas::stepDialogue() {
+    dialogueAudio_.stop();resumeDialogueAudio_=false;
+    if(dialogueLipSpeakerBound_)stopLipSync(dialogueLipSpeaker_);
+    dialogueLipSpeakerBound_=false;dialogueMainLip_=false;
+    dialogueRuntime_.setWorldTime(worldClock_.worldTime(),worldClock_.dayMilliseconds());
+    dialogueRuntime_.step();dispatchDialogueEvents();Refresh(false);
+}
+void ModelCanvas::setDialoguePaused(bool paused) {
+    if(dialoguePaused_==paused)return;
+    dialoguePaused_=paused;synchronizeWorldPause();
+    if(paused) {
+        resumeDialogueAudio_=dialogueAudio_.playing();
+        if(resumeDialogueAudio_)dialogueAudio_.pause();
+    } else {
+        if(resumeDialogueAudio_)dialogueAudio_.play();
+        resumeDialogueAudio_=false;
+    }
+    Refresh(false);
 }
 void ModelCanvas::stopDialogue() {
+    dialoguePaused_=false;synchronizeWorldPause();
     if(dialogueRuntime_.running())applyDialogueVideoEffect(DialogueVideoCaller::CloseDialog,-2);
     dialogueFade_.reset();dialogueDrawElapsed_=0;
     if(dialogueLipSpeakerBound_)stopLipSync(dialogueLipSpeaker_);
@@ -1149,6 +1185,27 @@ void ModelCanvas::stopDialogue() {
 void ModelCanvas::chooseDialogueReply(std::size_t reply) {
     dialogueRuntime_.setWorldTime(worldClock_.worldTime(),worldClock_.dayMilliseconds());
     dialogueRuntime_.chooseReply(reply);dispatchDialogueEvents();advanceDialogue();
+}
+void ModelCanvas::resumeDialogueConditions() {
+    dialogueRuntime_.setWorldTime(worldClock_.worldTime(),worldClock_.dayMilliseconds());
+    dialogueRuntime_.resumeConditions();dispatchDialogueEvents();advanceDialogue();Refresh(false);
+}
+void ModelCanvas::replayDialogueNode(neoshared::dlg::NodeKind kind,std::size_t index) {
+    dialogueFade_.reset();dialogueDrawElapsed_=0;
+    if(dialogueLipSpeakerBound_)stopLipSync(dialogueLipSpeaker_);
+    dialogueLipSpeakerBound_=false;dialogueMainLip_=false;
+    clearDialogueParticipants();finishDialogueActors();restoreDialogueCamera();
+    dialogueAudio_.stop();resumeDialogueAudio_=false;
+    dialogueCameraScene_.deactivate();dialogueCameraActive_=false;
+    dialogueActorCamera_.reset();dialogueActorCameraActive_=false;
+    dialoguePreviousCamera_=cameraScene_.activeAttachment();
+    dialoguePreviousAreaCamera_=cameraScene_.activeAreaCameraIndex();dialogueSavedCamera_=true;
+    dialogueAssets_.speech=dialogueInitialSpeech_;
+    std::vector<std::uint32_t> angles;
+    for(const auto& line:dialogueRuntime_.dialogue().lines)angles.push_back(line.camera.angle.value_or(0));
+    dialogueCameraSequence_.initialize(resourceKey(neoshared::pathToUtf8(dialogueRuntime_.dialogue().source.stem())),std::move(angles),document_->model().game);
+    dialogueRuntime_.setWorldTime(worldClock_.worldTime(),worldClock_.dayMilliseconds());
+    dialogueRuntime_.beginNode(kind,index);dispatchDialogueEvents();advanceDialogue();Refresh(false);
 }
 std::vector<std::string> ModelCanvas::takeDialogueMessages() {
     auto messages=std::move(dialogueMessages_);dialogueMessages_.clear();return messages;
@@ -1182,7 +1239,7 @@ void ModelCanvas::dispatchDialogueEvents() {
             dialogueCameraSequence_.prepareReplies(event.lineIndices);continue;
         }
         if(event.kind==DialoguePlaybackEvent::Kind::Replies) {
-            dialogueMessages_.push_back("Choose a player reply through Dialogue Playback > Choose a reply.");continue;
+            dialogueMessages_.push_back("Choose a player reply.");continue;
         }
         if(event.kind==DialoguePlaybackEvent::Kind::NeedsCondition) {
             dialogueMessages_.push_back("Dialogue is waiting for a script condition. Script execution is not available in this viewer.");continue;
@@ -1190,6 +1247,7 @@ void ModelCanvas::dispatchDialogueEvents() {
         if(event.kind==DialoguePlaybackEvent::Kind::NeedsAction) {
             dialogueMessages_.push_back("Dialogue is waiting for its authored script actions. Script execution is not available in this viewer.");continue;
         }
+        if(event.kind==DialoguePlaybackEvent::Kind::BeginNode&&dialogueNodeHandler_)dialogueNodeHandler_(event.lineIndex);
         const auto& line=dialogueRuntime_.dialogue().lines.at(event.lineIndex);
         auto& asset=dialogueAssets_.lines.at(event.lineIndex);
         if(event.kind==DialoguePlaybackEvent::Kind::StartLip) {
@@ -3098,6 +3156,7 @@ void ModelCanvas::updateAnimationVisibility() {
 
 void ModelCanvas::advance(float elapsedSeconds, bool advanceParticles,
                           bool advanceAnimations) {
+    if(dialoguePaused_)return;
     const bool cameraMoved = advanceCamera();
     if (!std::isfinite(elapsedSeconds) || elapsedSeconds < 0.0f) elapsedSeconds = 0.0f;
     synchronizeWorldClockCreatures();
@@ -4006,14 +4065,22 @@ bool ModelCanvas::advanceCamera() {
 void ModelCanvas::onPaint(wxPaintEvent&) {
     wxPaintDC dc(this);
     (void)dc; // A paint DC must exist for the duration of wxEVT_PAINT.
-    // A load snapshots the engine RNG/wind continuation. Paint must not run
-    // procedural scene work until that snapshot is committed or discarded.
-    if (loading_) return;
-    if (!context_ || !SetCurrent(*context_)) return;
+    if (!IsShownOnScreen()) return;
+    if (!context_) context_ = std::make_unique<wxGLContext>(this);
+    if (!SetCurrent(*context_)) return;
+    // Clear the loading canvas without advancing the saved RNG/wind state.
+    if (loading_) {
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glClearColor(0.075f, 0.085f, 0.10f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        SwapBuffers();
+        return;
+    }
     initializeGl();
     textureCache_.flushRetiredTextures();
     meshRenderer_.flushRetiredGeometry();
-    if (pendingGpuReset_) {
+    if (pendingGpuReset_ && glInitialized_) {
         clearGpuTextures();
         meshRenderer_.clearGeometry();
         meshRenderer_.invalidateSceneHistory();pendingMotionHistoryReset_=true;
@@ -4382,12 +4449,16 @@ void ModelCanvas::resetCameraInput() {
 }
 
 void ModelCanvas::initializeGl() {
-    if (glInitialized_) return;
-    glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glEnable(GL_NORMALIZE);
-    glShadeModel(GL_SMOOTH);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (!glStateInitialized_) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glEnable(GL_NORMALIZE);
+        glShadeModel(GL_SMOOTH);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glStateInitialized_ = true;
+    }
+    // Grid-only canvases need no material programs or normalization cubemap.
+    if (glInitialized_ || !document_ || !document_->isOpen()) return;
     std::string error;
     if (!meshRenderer_.initialize(resolveGlProcedure, error)) {
         wxLogError("NeoMDL mesh renderer: %s", wxString::FromUTF8(error.c_str()));

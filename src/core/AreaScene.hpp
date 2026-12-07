@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+namespace neogff { class GffStruct; }
+
 namespace neomdl {
 
 struct AreaRoom {
@@ -116,6 +118,9 @@ public:
     const std::string& identity() const noexcept { return identity_; }
     model::GameVersion game() const noexcept { return game_; }
     const std::vector<AreaPlacement>& placements() const noexcept { return placements_; }
+    // Transform-only editor commits retain loaded assets and live owner state.
+    // Added/removed objects and blueprint changes still require an area load.
+    void updatePlacementTransforms(const neogff::GffStruct& git);
     const std::vector<AreaTriggerRecord>& triggers() const noexcept { return triggers_; }
     static PreparedTriggerMine prepareTriggerMine(AreaTriggerRecord,TriggerMineState,
         const ResourceResolver&,model::GameVersion,

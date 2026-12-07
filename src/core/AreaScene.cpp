@@ -576,16 +576,8 @@ void AreaScene::loadModuleArea(const std::string& area,const std::string& scope,
         job.update(0,0,"Loading "+trigger.label);
         try {
             auto document=load(trigger.modelResref);
-            const auto points=engineTriggerClientFootprint(trigger.worldFootprint);
-            auto minimum=points.front(),maximum=minimum;
-            for(std::size_t i=1;i<points.size();++i) {
-                minimum.x=std::min(minimum.x,points[i].x);maximum.x=std::max(maximum.x,points[i].x);
-                minimum.y=std::min(minimum.y,points[i].y);maximum.y=std::max(maximum.y,points[i].y);
-                minimum.z=std::min(minimum.z,points[i].z);maximum.z=std::max(maximum.z,points[i].z);
-            }
             // CSWCTrigger::UpdatePosition K1 0xcefc0 / K2 Desktop 0x1e8230.
-            const model::Vec3 center{minimum.x+(maximum.x-minimum.x)*0.5f,
-                minimum.y+(maximum.y-minimum.y)*0.5f,minimum.z+(maximum.z-minimum.z)*0.5f};
+            const auto center=engineTriggerClientCenter(trigger.worldFootprint);
             auto object=std::make_unique<AreaObject>(nextInstance,AreaObjectKind::Trigger,
                 trigger.label,document,model::EngineFrame{center,{}},std::nullopt,pending.services_);
             // Server trigger constructor initializes 10143 (K1 0x294b16,

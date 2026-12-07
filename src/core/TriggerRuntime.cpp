@@ -165,14 +165,7 @@ TriggerMineState prepareMineState(const AreaTriggerRecord& record,detail::AreaLo
     TriggerMineState state;
     state.sourceIndex=record.sourceIndex;state.objectId=record.objectId;
     state.faction=record.faction;state.position=record.position;
-    const auto points=engineTriggerClientFootprint(record.worldFootprint);
-    auto minimum=points.front(),maximum=minimum;
-    for(const auto& p:points) {
-        minimum={std::min(minimum.x,p.x),std::min(minimum.y,p.y),std::min(minimum.z,p.z)};
-        maximum={std::max(maximum.x,p.x),std::max(maximum.y,p.y),std::max(maximum.z,p.z)};
-    }
-    state.clientPosition={minimum.x+(maximum.x-minimum.x)*0.5f,
-        minimum.y+(maximum.y-minimum.y)*0.5f,minimum.z+(maximum.z-minimum.z)*0.5f};
+    state.clientPosition=engineTriggerClientCenter(record.worldFootprint);
     state.detectable=record.trapDetectable;state.oneShot=record.trapOneShot;
     state.removeKey=record.autoRemoveKey;
     state.trapType=record.trapType;state.keyName=record.keyName;
@@ -225,6 +218,16 @@ const TriggerMineState* TriggerRuntime::mine(std::size_t source) const noexcept 
 const TriggerAnimationData& TriggerRuntime::animation(const TriggerMineState& state,std::uint16_t id) const {
     return *std::find_if(state.animations.begin(),state.animations.end(),
         [&](const auto& a){return a.identity==clientAnimation(id);});
+}
+void TriggerRuntime::moveMine(std::size_t source,model::Vec3 position,model::Vec3 clientPosition) {
+    auto& state=*mine(source);state.position=position;state.clientPosition=clientPosition;
+}
+void TriggerRuntime::moveObjectTrap(TrapObjectTarget target,model::Vec3 position) {
+    for(auto& state:objectTraps_)
+        if(state.target.kind==target.kind&&state.target.sourceIndex==target.sourceIndex) {
+            state.position=position;return;
+        }
+    throw std::runtime_error("Cannot move an unloaded object trap");
 }
 void TriggerRuntime::updateObserver(const std::optional<TriggerObserver>& observer,
     const TriggerReputation& reputation) {

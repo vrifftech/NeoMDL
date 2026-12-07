@@ -205,9 +205,11 @@ void DialogueRuntime::activate(std::size_t line) {
     }
 }
 void DialogueRuntime::begin(std::size_t entryIndex) {
-    stop();
-    events_.clear();
-    activate(find(neoshared::dlg::NodeKind::Entry,entryIndex));
+    beginNode(neoshared::dlg::NodeKind::Entry,entryIndex);
+}
+void DialogueRuntime::beginNode(neoshared::dlg::NodeKind kind,std::size_t index) {
+    const auto line=find(kind,index);
+    stop();events_.clear();activate(line);
 }
 
 void DialogueRuntime::advance(const DialoguePlaybackFeedback& feedback) {
@@ -281,6 +283,11 @@ void DialogueRuntime::completeNode() {
     events_.push_back({DialoguePlaybackEvent::Kind::Replies,current});
 }
 
+void DialogueRuntime::step() {
+    if(!active_||waitingForReply_||needsCondition_||needsAction_)
+        throw std::logic_error("Choose the pending reply or script decision before stepping the conversation.");
+    completeNode();
+}
 void DialogueRuntime::completeExternalActions() { needsAction_=false; }
 
 void DialogueRuntime::resumeConditions() {
