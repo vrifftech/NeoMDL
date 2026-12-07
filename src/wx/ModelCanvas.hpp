@@ -48,6 +48,16 @@ namespace neomdl::ui {
 wxDECLARE_EVENT(EVT_MODEL_NODE_PICKED, wxCommandEvent);
 wxDECLARE_EVENT(EVT_AREA_OWNER_PICKED, wxCommandEvent);
 
+class AreaSelectionEvent : public wxCommandEvent {
+public:
+    using wxCommandEvent::wxCommandEvent;
+    wxEvent* Clone() const override {return new AreaSelectionEvent(*this);}
+    std::set<LightOwnerId> owners;
+    std::vector<std::string> markers;
+    bool additive{},box{},activate{};
+};
+wxDECLARE_EVENT(EVT_AREA_SELECTION, AreaSelectionEvent);
+
 enum class AreaGizmoMode {None, Move, Rotate};
 enum class AreaGizmoPhase {Begin, Preview, Commit, Cancel};
 class AreaGizmoEvent : public wxCommandEvent {
@@ -417,7 +427,10 @@ public:
     std::optional<model::Vec3> areaPlacementPoint(wxPoint position,std::optional<float> planeZ={}) const;
     void setAreaGizmo(AreaGizmoMode mode,model::Vec3 position={},float heading=0.0f);
     bool areaGizmoDragging() const noexcept {return gizmoDrag_.has_value();}
+    bool areaObjectSelecting() const noexcept {return areaObjectPress_.has_value();}
     void cancelAreaGizmo();
+    void configureAreaObjectEditing(bool enabled,bool move,bool rotate);
+    void inspectVisualAt(wxPoint point);
     void previewAreaTrigger(std::size_t sourceIndex,model::Vec3 position,float headingDelta);
     void previewAreaTriggers(const std::vector<AreaTriggerTransform>& placements,bool showFootprint=false);
     void previewAreaCamera(std::size_t sourceIndex,model::Vec3 position);
@@ -600,6 +613,12 @@ private:
     void onFocusLost(wxFocusEvent& event);
     void onCaptureLost(wxMouseCaptureLostEvent& event);
     void considerMeshPick(const neomdl::render::MeshSubmission& submission);
+    bool handleAreaObjects(wxMouseEvent& event);
+    void finishAreaObjectPick(std::optional<LightOwnerId> owner,std::optional<std::string> marker);
+    void updateAreaObjectPress();
+    void cancelAreaObjectPress();
+    bool beginAreaGizmo(wxPoint point,int handle);
+    void dragAreaGizmo(wxPoint point,bool finish);
     void resetCameraInput();
     bool advanceCamera();
     void moveFlyCamera(model::Vec3 position);
@@ -822,8 +841,17 @@ private:
         std::optional<std::size_t> node;
         bool additive{};
         std::optional<LightOwnerId> areaOwner;
+        bool areaEditor{};
+        std::optional<wxRect> box;
+        std::set<LightOwnerId> owners;
     };
     std::optional<MeshPick> meshPick_;
+    struct AreaObjectPress {
+        wxPoint start,current;
+        bool additive{},height{},activate{},down{true},resolved{},hit{};
+    };
+    std::optional<AreaObjectPress> areaObjectPress_;
+    bool areaObjectEditing_{},areaObjectMove_{},areaObjectRotate_{};
     std::set<LightOwnerId> selectedAreaOwners_;
     std::vector<WalkmeshLayer> walkmeshLayers_;
     std::set<WalkmeshFace> walkmeshSelection_,walkmeshSelectionBefore_;
@@ -841,9 +869,12 @@ private:
     model::Vec3 gizmoPosition_{};
     float gizmoHeading_{},gizmoSize_{};
     struct GizmoDrag {
-        int handle{}; // X, Y, Z, XY plane, heading ring.
+        int handle{}; // X, Y, Z, XY plane, heading ring, mouse heading, mouse height.
         model::Vec3 position,anchor;
         float heading{},angle{},rotation{};
+        wxPoint mouseStart;
+        float unitsPerPixel{};
+        bool moved{};
     };
     std::optional<GizmoDrag> gizmoDrag_;
     AreaSnapSettings areaSnap_;

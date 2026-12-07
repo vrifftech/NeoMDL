@@ -52,6 +52,7 @@ namespace neomdl::ui {
 
 wxDEFINE_EVENT(EVT_MODEL_NODE_PICKED, wxCommandEvent);
 wxDEFINE_EVENT(EVT_AREA_OWNER_PICKED, wxCommandEvent);
+wxDEFINE_EVENT(EVT_AREA_SELECTION, AreaSelectionEvent);
 wxDEFINE_EVENT(EVT_AREA_GIZMO, AreaGizmoEvent);
 wxDEFINE_EVENT(EVT_AREA_MARKER_PICKED, wxCommandEvent);
 wxDEFINE_EVENT(EVT_AREA_POLYGON, AreaPolygonEvent);
@@ -558,6 +559,7 @@ void ModelCanvas::installArea(AreaScene pending,PreparedSceneAudioPlayback sound
     Refresh(false);
 }
 void ModelCanvas::clearArea() {
+    cancelAreaObjectPress();areaObjectEditing_=areaObjectMove_=areaObjectRotate_=false;
     setRoomConnections({});
     cancelAreaPolygon();polygonPoints_.clear();areaMarkers_.clear();placementPreview_.reset();
     cancelAreaGizmo();gizmoMode_=AreaGizmoMode::None;
@@ -1872,6 +1874,7 @@ void ModelCanvas::refreshMaterials() {
 }
 
 void ModelCanvas::setDocument(const ModelDocument* document, bool preserveCamera) {
+    cancelAreaObjectPress();areaObjectEditing_=areaObjectMove_=areaObjectRotate_=false;
     setWalkmeshLayers({});setRoomConnections({});roomMovePreview_.reset();
     cancelAreaPolygon();polygonPoints_.clear();areaMarkers_.clear();placementPreview_.reset();
     cancelAreaGizmo();gizmoMode_=AreaGizmoMode::None;
@@ -3327,6 +3330,75 @@ void ModelCanvas::setAreaGizmo(AreaGizmoMode mode,model::Vec3 position,float hea
     gizmoMode_=mode;gizmoPosition_=position;gizmoHeading_=heading;Refresh(false);
 }
 
+void ModelCanvas::configureAreaObjectEditing(bool enabled,bool move,bool rotate) {
+    if(!enabled)cancelAreaObjectPress();
+    areaObjectEditing_=enabled;areaObjectMove_=move;areaObjectRotate_=rotate;
+}
+
+void ModelCanvas::cancelAreaObjectPress() {
+    if(meshPick_&&meshPick_->areaEditor)meshPick_.reset();
+    if(!areaObjectPress_)return;
+    areaObjectPress_.reset();
+    if(HasCapture())ReleaseMouse();
+    Refresh(false);
+}
+
+void ModelCanvas::finishAreaObjectPick(std::optional<LightOwnerId> owner,std::optional<std::string> marker) {
+    if(!areaObjectPress_)return; // The gesture may have been cancelled before the queued paint.
+    areaObjectPress_->resolved=true;areaObjectPress_->hit=owner.has_value()||marker.has_value();
+    AreaSelectionEvent selection(EVT_AREA_SELECTION,GetId());selection.SetEventObject(this);
+    selection.additive=areaObjectPress_->additive;selection.activate=areaObjectPress_->activate;
+    if(owner)selection.owners.insert(*owner);
+    if(marker)selection.markers.push_back(*marker);
+    if(selection.activate)cancelAreaObjectPress();
+    ProcessWindowEvent(selection);
+    updateAreaObjectPress();
+}
+
+void ModelCanvas::updateAreaObjectPress() {
+    if(!areaObjectPress_||!areaObjectPress_->resolved)return;
+    const auto press=*areaObjectPress_;
+    const bool moved=std::abs(press.current.x-press.start.x)>FromDIP(4)||std::abs(press.current.y-press.start.y)>FromDIP(4);
+    if(press.hit&&moved&&!press.additive&&areaObjectMove_) {
+        if(beginAreaGizmo(press.start,press.height?6:3))dragAreaGizmo(press.current,!press.down);
+    } else if(!press.down) {
+        cancelAreaObjectPress();
+        if(!press.hit&&moved) {
+            const wxRect box(wxPoint(std::min(press.start.x,press.current.x),std::min(press.start.y,press.current.y)),
+                wxPoint(std::max(press.start.x,press.current.x),std::max(press.start.y,press.current.y)));
+            meshPick_=MeshPick{press.start,0.0f,{},press.additive,{},true,box,{}};Refresh(false);
+        }
+    }
+}
+
+bool ModelCanvas::handleAreaObjects(wxMouseEvent& event) {
+    if(!areaObjectEditing_||freeFlyCameraActive()||authoredCameraActive()||!pickingCamera_)return false;
+    if(areaObjectPress_) {
+        if(event.GetWheelRotation()!=0) {cancelAreaObjectPress();return false;}
+        if(event.RightDown()||event.MiddleDown()) {cancelAreaObjectPress();return !event.ControlDown()&&!event.MiddleDown();}
+        if(event.Dragging()||event.LeftUp()) {
+            areaObjectPress_->current=event.GetPosition();
+            if(event.LeftUp())areaObjectPress_->down=false;
+            updateAreaObjectPress();Refresh(false);
+            return true;
+        }
+    }
+    if(event.RightDown()&&event.ShiftDown()&&!event.ControlDown()&&areaObjectRotate_) {
+        beginAreaGizmo(event.GetPosition(),5);return true;
+    }
+    if((event.LeftDown()||event.LeftDClick())&&!event.ControlDown()&&!event.RightIsDown()&&!event.MiddleIsDown()) {
+        cancelAreaObjectPress();meshPick_.reset();selectionStart_.reset();resetCameraInput();SetFocus();CaptureMouse();
+        areaObjectPress_=AreaObjectPress{event.GetPosition(),event.GetPosition(),event.ShiftDown(),event.AltDown(),event.LeftDClick()};
+        if(event.LeftDown()&&event.AltDown()&&!event.ShiftDown()&&areaObjectMove_) {
+            areaObjectPress_->resolved=true;areaObjectPress_->hit=true;return true;
+        }
+        if(const auto marker=pickAreaMarker(event.GetPosition()))finishAreaObjectPick({},marker);
+        else {meshPick_=MeshPick{event.GetPosition(),0.0f,{},event.ShiftDown(),{},true,{},{}};Refresh(false);}
+        return true;
+    }
+    return false;
+}
+
 void ModelCanvas::previewAreaTrigger(std::size_t sourceIndex,model::Vec3 position,float headingDelta) {
     previewAreaTriggers({{sourceIndex,position,headingDelta}},true);
 }
@@ -3432,6 +3504,7 @@ void ModelCanvas::previewAreaTriggerGeometry(std::size_t sourceIndex,const std::
 }
 bool ModelCanvas::handleAreaPolygon(wxMouseEvent& event) {
     if(polygonDrawing_) {
+        if(event.ControlDown()||event.MiddleIsDown())return false;
         if(event.RightDown()) {cancelAreaPolygon();return true;}
         if(event.LeftDClick()) {finishAreaPolygon();return true;}
         if(event.LeftDown()) {
@@ -3464,7 +3537,7 @@ bool ModelCanvas::handleAreaPolygon(wxMouseEvent& event) {
         }
         return true;
     }
-    if(!polygonVertices_||!event.LeftDown()||event.ControlDown())return false;
+    if(!polygonVertices_||!event.LeftDown()||event.ControlDown()||event.AltDown()||event.MiddleIsDown()||event.RightIsDown())return false;
     float best=float(FromDIP(10));std::optional<std::size_t> vertex;
     for(std::size_t i=0;i<polygonPoints_.size();++i) {
         const auto p=gizmoScreenPoint(polygonPoints_[i]);
@@ -3482,7 +3555,7 @@ void ModelCanvas::pickAreaObject(wxPoint point,bool additive) {
     if(const auto marker=pickAreaMarker(point)) {
         wxCommandEvent event(EVT_AREA_MARKER_PICKED,GetId());event.SetEventObject(this);
         event.SetString(wxString::FromUTF8(marker->c_str()));event.SetExtraLong(additive?1:0);ProcessWindowEvent(event);
-    }else {meshPick_=MeshPick{point,0.0f,{},additive,{}};Refresh(false);}
+    }else {meshPick_=MeshPick{point,0.0f,{},additive,{},false,{},{}};Refresh(false);}
 }
 void ModelCanvas::setAreaEditorVisibility(std::set<LightOwnerId> hidden,std::set<LightOwnerId> locked,
     std::set<LightOwnerId> rooms,float coverage,bool triggers) {
@@ -3585,7 +3658,7 @@ void ModelCanvas::queueAreaPlacementModel(const AreaObject& object,LightOwnerId 
 
 void ModelCanvas::drawAreaEditorOverlay() {
     if(editorView_)glDisable(GL_POLYGON_STIPPLE);
-    if(areaMarkers_.empty()&&polygonPoints_.empty()&&!placementPreview_)return;
+    if(areaMarkers_.empty()&&polygonPoints_.empty()&&!placementPreview_&&!areaObjectPress_)return;
     glPushAttrib(GL_ENABLE_BIT|GL_LINE_BIT|GL_POINT_BIT|GL_CURRENT_BIT|GL_DEPTH_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);glDisable(GL_LIGHTING);glDisable(GL_TEXTURE_2D);glDisable(GL_BLEND);glDisable(GL_CULL_FACE);
     glDepthMask(GL_FALSE);glLineWidth(2.0f*float(GetContentScaleFactor()));
@@ -3616,6 +3689,12 @@ void ModelCanvas::drawAreaEditorOverlay() {
     const auto size=GetClientSize();
     glMatrixMode(GL_PROJECTION);glPushMatrix();glLoadIdentity();glOrtho(0,size.x,size.y,0,-1,1);
     glMatrixMode(GL_MODELVIEW);glLoadIdentity();
+    if(areaObjectPress_&&areaObjectPress_->resolved&&!areaObjectPress_->hit) {
+        const auto& press=*areaObjectPress_;
+        glColor3f(1,0.85f,0.15f);glBegin(GL_LINE_LOOP);
+        glVertex2i(press.start.x,press.start.y);glVertex2i(press.current.x,press.start.y);
+        glVertex2i(press.current.x,press.current.y);glVertex2i(press.start.x,press.current.y);glEnd();
+    }
     for(const auto& marker:areaMarkers_) {
         const auto p=gizmoScreenPoint(marker.position);
         if(p.z<=pickingCamera_->nearClip||p.z>=sceneFarClip_)continue;
@@ -3710,45 +3789,13 @@ void ModelCanvas::cancelAreaGizmo() {
 
 bool ModelCanvas::handleAreaGizmo(wxMouseEvent& event) {
     if(gizmoDrag_) {
-        if(event.RightDown()) {cancelAreaGizmo();return true;}
-        if(event.Dragging()||event.LeftUp()) {
-            const auto hit=gizmoConstraint(event.GetPosition(),gizmoDrag_->handle,gizmoDrag_->position);
-            bool valid=hit.has_value();
-            if(hit) {
-                const auto& drag=*gizmoDrag_;
-                gizmoPosition_=drag.position;
-                if(drag.handle<3) {
-                    const auto delta=hit->x-drag.anchor.x;
-                    if(drag.handle==0)gizmoPosition_.x+=delta;
-                    if(drag.handle==1)gizmoPosition_.y+=delta;
-                    if(drag.handle==2)gizmoPosition_.z+=delta;
-                } else if(drag.handle==3) {
-                    gizmoPosition_.x+=hit->x-drag.anchor.x;gizmoPosition_.y+=hit->y-drag.anchor.y;
-                } else {
-                    const auto angle=std::atan2(hit->y-drag.position.y,hit->x-drag.position.x);
-                    gizmoDrag_->rotation+=std::remainder(angle-drag.angle,6.28318530718f);
-                    gizmoDrag_->angle=angle;gizmoHeading_=snappedAreaHeading(drag.heading+gizmoDrag_->rotation*57.2957795131f);
-                }
-                if(drag.handle<4) {
-                    const auto snap=[&](float value){return areaSnap_.grid>0?std::round(value/areaSnap_.grid)*areaSnap_.grid:value;};
-                    if(drag.handle==0||drag.handle==3)gizmoPosition_.x=snap(gizmoPosition_.x);
-                    if(drag.handle==1||drag.handle==3)gizmoPosition_.y=snap(gizmoPosition_.y);
-                    if(drag.handle==2)gizmoPosition_.z=snap(gizmoPosition_.z);
-                    if(areaSnap_.walkmesh&&drag.handle!=2) {
-                        const auto point=areaScene_.nearestWalkmeshPoint(gizmoPosition_);valid=point.has_value();if(point)gizmoPosition_=*point;
-                    }
-                }
-                if(valid) {emitAreaGizmo(AreaGizmoPhase::Preview);Refresh(false);}
-            }
-            if(!gizmoDrag_)return true;
-            if(event.LeftUp()) {
-                if(!valid)cancelAreaGizmo();
-                else {gizmoDrag_.reset();if(HasCapture())ReleaseMouse();emitAreaGizmo(AreaGizmoPhase::Commit);}
-            }
-        }
+        const bool right=gizmoDrag_->handle==5;
+        if(right?event.LeftDown():event.RightDown()) {cancelAreaGizmo();return true;}
+        const bool finish=right?event.RightUp():event.LeftUp();
+        if(event.Dragging()||finish)dragAreaGizmo(event.GetPosition(),finish);
         return true;
     }
-    if(!event.LeftDown()||event.AltDown()||event.ControlDown()||event.RightIsDown()||event.MiddleIsDown()||
+    if(!event.LeftDown()||event.AltDown()||event.ControlDown()||event.ShiftDown()||event.RightIsDown()||event.MiddleIsDown()||
         gizmoMode_==AreaGizmoMode::None||!pickingCamera_||gizmoSize_==0.0f)return false;
     const auto origin=gizmoScreenPoint(gizmoPosition_);
     if(origin.z<=pickingCamera_->nearClip)return false;
@@ -3777,12 +3824,60 @@ bool ModelCanvas::handleAreaGizmo(wxMouseEvent& event) {
             {gizmoPosition_.x+std::cos(b)*gizmoSize_,gizmoPosition_.y+std::sin(b)*gizmoSize_,gizmoPosition_.z},4);
     }
     if(handle<0)return false;
-    const auto anchor=gizmoConstraint(point,handle,gizmoPosition_);
+    return beginAreaGizmo(point,handle);
+}
+
+bool ModelCanvas::beginAreaGizmo(wxPoint point,int handle) {
+    cancelAreaObjectPress();
+    const auto anchor=handle>=5?std::optional<model::Vec3>{gizmoPosition_}:gizmoConstraint(point,handle,gizmoPosition_);
     if(!anchor)return false;
     selectionStart_.reset();resetCameraInput();SetFocus();
+    const auto depth=gizmoScreenPoint(gizmoPosition_).z;
+    const auto units=depth*2.0f*std::tan(pickingCamera_->viewAngle*0.00872664626f)*float(GetContentScaleFactor())/pickingCamera_->viewport.height;
     gizmoDrag_=GizmoDrag{handle,gizmoPosition_,*anchor,gizmoHeading_,
-        std::atan2(anchor->y-gizmoPosition_.y,anchor->x-gizmoPosition_.x),0.0f};
+        std::atan2(anchor->y-gizmoPosition_.y,anchor->x-gizmoPosition_.x),0.0f,point,units};
     CaptureMouse();emitAreaGizmo(AreaGizmoPhase::Begin);return true;
+}
+
+void ModelCanvas::dragAreaGizmo(wxPoint point,bool finish) {
+    auto& drag=*gizmoDrag_;
+    if(drag.handle==5) {
+        drag.moved|=std::abs(point.x-drag.mouseStart.x)>FromDIP(4);
+        if(!drag.moved) {if(finish)cancelAreaGizmo();return;}
+    }
+    const auto hit=drag.handle>=5?std::optional<model::Vec3>{drag.anchor}:gizmoConstraint(point,drag.handle,drag.position);
+    bool valid=hit.has_value();
+    if(hit) {
+        gizmoPosition_=drag.position;
+        if(drag.handle<3) {
+            const auto delta=hit->x-drag.anchor.x;
+            if(drag.handle==0)gizmoPosition_.x+=delta;
+            if(drag.handle==1)gizmoPosition_.y+=delta;
+            if(drag.handle==2)gizmoPosition_.z+=delta;
+        } else if(drag.handle==3) {
+            gizmoPosition_.x+=hit->x-drag.anchor.x;gizmoPosition_.y+=hit->y-drag.anchor.y;
+        } else if(drag.handle==4) {
+            const auto angle=std::atan2(hit->y-drag.position.y,hit->x-drag.position.x);
+            drag.rotation+=std::remainder(angle-drag.angle,6.28318530718f);
+            drag.angle=angle;gizmoHeading_=snappedAreaHeading(drag.heading+drag.rotation*57.2957795131f);
+        } else if(drag.handle==5)gizmoHeading_=snappedAreaHeading(drag.heading+(point.x-drag.mouseStart.x)*0.5f);
+        else gizmoPosition_.z+=(drag.mouseStart.y-point.y)*drag.unitsPerPixel;
+        if(drag.handle<4||drag.handle==6) {
+            const auto snap=[&](float value){return areaSnap_.grid>0?std::round(value/areaSnap_.grid)*areaSnap_.grid:value;};
+            if(drag.handle==0||drag.handle==3)gizmoPosition_.x=snap(gizmoPosition_.x);
+            if(drag.handle==1||drag.handle==3)gizmoPosition_.y=snap(gizmoPosition_.y);
+            if(drag.handle==2||drag.handle==6)gizmoPosition_.z=snap(gizmoPosition_.z);
+            if(areaSnap_.walkmesh&&drag.handle!=2&&drag.handle!=6) {
+                const auto snapped=areaScene_.nearestWalkmeshPoint(gizmoPosition_);valid=snapped.has_value();if(snapped)gizmoPosition_=*snapped;
+            }
+        }
+        if(valid) {emitAreaGizmo(AreaGizmoPhase::Preview);Refresh(false);}
+    }
+    if(!gizmoDrag_)return;
+    if(finish) {
+        if(!valid)cancelAreaGizmo();
+        else {gizmoDrag_.reset();if(HasCapture())ReleaseMouse();emitAreaGizmo(AreaGizmoPhase::Commit);}
+    }
 }
 
 void ModelCanvas::drawAreaGizmo() {
@@ -3953,6 +4048,20 @@ void ModelCanvas::onPaint(wxPaintEvent&) {
     glFlush();
     SwapBuffers();
     if (meshPick_) {
+        if(meshPick_->areaEditor) {
+            const auto pick=std::move(*meshPick_);meshPick_.reset();
+            if(pick.box) {
+                AreaSelectionEvent selection(EVT_AREA_SELECTION,GetId());selection.SetEventObject(this);
+                selection.owners=pick.owners;selection.box=true;selection.additive=pick.additive;
+                for(const auto& marker:areaMarkers_) {
+                    if(!marker.selectable)continue;
+                    const auto p=gizmoScreenPoint(marker.position);
+                    if(p.z>pickingCamera_->nearClip&&p.z<sceneFarClip_&&pick.box->Contains(int(p.x),int(p.y)))selection.markers.push_back(marker.path);
+                }
+                ProcessWindowEvent(selection);
+            } else finishAreaObjectPick(pick.areaOwner,{});
+            return;
+        }
         const auto node = meshPick_->node;
         const bool additive=meshPick_->additive;
         const auto owner=meshPick_->areaOwner;
@@ -3979,33 +4088,15 @@ void ModelCanvas::onSize(wxSizeEvent& event) {
 void ModelCanvas::onErase(wxEraseEvent&) {}
 
 void ModelCanvas::onMouse(wxMouseEvent& event) {
-    try {if(handleAreaGizmo(event)||handleWalkmesh(event)||handleAreaPolygon(event))return;}
-    catch(const std::exception& e) {cancelWalkmeshStroke();cancelAreaPolygon();cancelAreaGizmo();wxMessageBox(wxString::FromUTF8(e.what()),"Area editing",wxOK|wxICON_ERROR,this);return;}
+    try {if(handleAreaGizmo(event)||handleWalkmesh(event)||handleAreaPolygon(event)||handleAreaObjects(event))return;}
+    catch(const std::exception& e) {cancelAreaObjectPress();cancelWalkmeshStroke();cancelAreaPolygon();cancelAreaGizmo();wxMessageBox(wxString::FromUTF8(e.what()),"Area editing",wxOK|wxICON_ERROR,this);return;}
     advanceCamera();
     if (event.ButtonDown()) SetFocus();
-    if(event.LeftDown()&&event.ControlDown()&&pickingCamera_&&document_&&document_->isOpen()) {
-        const auto scale=GetContentScaleFactor();
-        const auto x=static_cast<int>(std::lround(event.GetX()*scale));
-        const auto y=pickingCamera_->viewport.height-static_cast<int>(std::lround(event.GetY()*scale));
-        const auto ray=engineCameraHitSegment(*pickingCamera_,x,y,document_->model().game);
-        SceneHitInfo hit;hit.surfaceMask=0xbfffffffu;hit.includeClassificationOne=true;
-        try {
-            if(!sceneQueryError_.empty())throw std::runtime_error(sceneQueryError_);
-            std::string message="No visual hit.";
-            if(ray&&sceneQueries_.hit(ray->start,ray->end,hit)) {
-                message=hit.owner?"Owner "+std::to_string(*hit.owner):"Static geometry";
-                if(!hit.part.empty())message+="\nPart: "+hit.part;
-                if(hit.room)message+="\nRoom: "+std::to_string(*hit.room);
-                message+="\nPosition: "+std::to_string(hit.position.x)+", "+
-                    std::to_string(hit.position.y)+", "+std::to_string(hit.position.z);
-            }
-            wxMessageBox(wxString::FromUTF8(message.c_str()),"Engine visual pick",wxOK|wxICON_INFORMATION,this);
-        } catch(const std::exception& error) {
-            wxMessageBox(wxString::FromUTF8(error.what()),"Engine visual pick",wxOK|wxICON_ERROR,this);
-        }
-        return;
+    if(!editorView_&&event.LeftDown()&&event.ControlDown()&&pickingCamera_&&document_&&document_->isOpen()) {
+        inspectVisualAt(event.GetPosition());return;
     }
-    if (event.LeftDown() && !event.RightIsDown() && !event.MiddleIsDown())
+    if (event.LeftDown() && !event.ControlDown() && !event.RightIsDown() && !event.MiddleIsDown() &&
+        (!editorView_||freeFly_||roomConnectionsVisible_))
         selectionStart_ = event.GetPosition();
     if (selectionStart_ && (event.Dragging() || event.LeftUp())) {
         const auto delta = event.GetPosition() - *selectionStart_;
@@ -4024,7 +4115,7 @@ void ModelCanvas::onMouse(wxMouseEvent& event) {
                 meshPick_.reset();
                 wxCommandEvent selection(EVT_AREA_MARKER_PICKED,GetId());selection.SetEventObject(this);
                 selection.SetString(wxString::FromUTF8(marker->c_str()));selection.SetExtraLong(event.ShiftDown()?1:0);ProcessWindowEvent(selection);
-            } else {meshPick_ = MeshPick{event.GetPosition(), 0.0f, {}, event.ShiftDown(), {}};Refresh(false);}
+            } else {meshPick_ = MeshPick{event.GetPosition(),0.0f,{},event.ShiftDown(),{},false,{},{}};Refresh(false);}
         }
         selectionStart_.reset();
     }
@@ -4033,19 +4124,17 @@ void ModelCanvas::onMouse(wxMouseEvent& event) {
         event.Skip();
         return;
     }
-    if (event.LeftDown() || event.RightDown() || event.MiddleDown()) {
-        draggingRotate_ = event.LeftIsDown() || event.MiddleIsDown() || (freeFly_ && event.RightIsDown());
-        draggingPan_ = !freeFly_ && event.RightIsDown();
+    const bool toolset=editorView_&&!freeFly_;
+    if (event.ButtonDown() || event.ButtonUp()) {
+        draggingRotate_ = toolset?(event.MiddleIsDown()||(event.ControlDown()&&event.RightIsDown())):
+            event.LeftIsDown()||event.MiddleIsDown()||(freeFly_&&event.RightIsDown());
+        draggingPan_ = toolset?(event.ControlDown()&&event.LeftIsDown()):!freeFly_&&event.RightIsDown();
         lastMouse_ = event.GetPosition();
-        if (!HasCapture()) CaptureMouse();
-    } else if (event.LeftUp() || event.RightUp() || event.MiddleUp()) {
-        draggingRotate_ = event.LeftIsDown() || event.MiddleIsDown() || (freeFly_ && event.RightIsDown());
-        draggingPan_ = !freeFly_ && event.RightIsDown();
-        if (!draggingRotate_ && !draggingPan_ && HasCapture()) ReleaseMouse();
+        if ((draggingRotate_||draggingPan_)&&!HasCapture())CaptureMouse();
+        else if(!draggingRotate_&&!draggingPan_&&HasCapture())ReleaseMouse();
     } else if (event.Dragging()) {
         const auto current = event.GetPosition();
         const auto delta = current - lastMouse_;
-        lastMouse_ = current;
         if (draggingRotate_ && !selectionStart_) {
             yaw_ += static_cast<float>(delta.x) * 0.5f;
             pitch_ = std::clamp(pitch_ + static_cast<float>(delta.y) * 0.5f, -89.0f, 89.0f);
@@ -4058,13 +4147,19 @@ void ModelCanvas::onMouse(wxMouseEvent& event) {
             }
         }
         if (draggingPan_) {
-            const auto scale = std::max(0.001f, distance_ * 0.0015f);
-            const auto offset = cameraOffset({-static_cast<float>(delta.x) * scale,
-                                              static_cast<float>(delta.y) * scale, 0.0f});
-            center_.x += offset.x;
-            center_.y += offset.y;
-            center_.z += offset.z;
+            if(toolset&&pickingCamera_) {
+                const auto from=gizmoConstraint(lastMouse_,3,center_),to=gizmoConstraint(current,3,center_);
+                if(from&&to) {center_.x+=from->x-to->x;center_.y+=from->y-to->y;}
+            } else {
+                const auto scale = std::max(0.001f, distance_ * 0.0015f);
+                const auto offset = cameraOffset({-static_cast<float>(delta.x) * scale,
+                                                  static_cast<float>(delta.y) * scale, 0.0f});
+                center_.x += offset.x;
+                center_.y += offset.y;
+                center_.z += offset.z;
+            }
         }
+        lastMouse_ = current;
         Refresh(false);
     }
     if (event.GetWheelRotation() != 0) {
@@ -4086,8 +4181,30 @@ void ModelCanvas::onMouse(wxMouseEvent& event) {
     }
 }
 
+void ModelCanvas::inspectVisualAt(wxPoint point) {
+    const auto scale=GetContentScaleFactor();
+    const auto x=static_cast<int>(std::lround(point.x*scale));
+    const auto y=pickingCamera_->viewport.height-static_cast<int>(std::lround(point.y*scale));
+    const auto ray=engineCameraHitSegment(*pickingCamera_,x,y,document_->model().game);
+    SceneHitInfo hit;hit.surfaceMask=0xbfffffffu;hit.includeClassificationOne=true;
+    try {
+        if(!sceneQueryError_.empty())throw std::runtime_error(sceneQueryError_);
+        std::string message="No visual hit.";
+        if(ray&&sceneQueries_.hit(ray->start,ray->end,hit)) {
+            message=hit.owner?"Owner "+std::to_string(*hit.owner):"Static geometry";
+            if(!hit.part.empty())message+="\nPart: "+hit.part;
+            if(hit.room)message+="\nRoom: "+std::to_string(*hit.room);
+            message+="\nPosition: "+std::to_string(hit.position.x)+", "+
+                std::to_string(hit.position.y)+", "+std::to_string(hit.position.z);
+        }
+        wxMessageBox(wxString::FromUTF8(message.c_str()),"Engine visual pick",wxOK|wxICON_INFORMATION,this);
+    } catch(const std::exception& error) {
+        wxMessageBox(wxString::FromUTF8(error.what()),"Engine visual pick",wxOK|wxICON_ERROR,this);
+    }
+}
+
 void ModelCanvas::considerMeshPick(const render::MeshSubmission& submission) {
-    if(editorView_&&(!submission.lightOwner||editorLockedOwners_.count(*submission.lightOwner)||editorRoomOwners_.count(*submission.lightOwner)))return;
+    if(editorView_&&(!submission.lightOwner||editorHiddenOwners_.count(*submission.lightOwner)||editorLockedOwners_.count(*submission.lightOwner)||editorRoomOwners_.count(*submission.lightOwner)))return;
     const auto& mesh = *submission.mesh;
     const auto& parameters = submission.parameters;
     const auto& projection = parameters.projection.values;
@@ -4102,7 +4219,7 @@ void ModelCanvas::considerMeshPick(const render::MeshSubmission& submission) {
     model::Vec3 end{direction.x * meshPick_->depth, direction.y * meshPick_->depth, -meshPick_->depth};
 
     // Consume the posed drawing stream, including the separate CPU skin pools.
-    // This runs only for a click, after the render owner has updated its pose.
+    // Picking runs after the render owner has updated its pose.
     auto modelView = parameters.modelView;
     std::optional<model::EngineCpuSkinSource> cpuSource;
     std::vector<model::RenderVertex> cpuVertices;
@@ -4121,6 +4238,21 @@ void ModelCanvas::considerMeshPick(const render::MeshSubmission& submission) {
         const auto& position = cpuSource ? cpuVertices[i].position :
             submission.deformed ? submission.deformed->positions[i] : mesh.vertices[i].position;
         positions.push_back(model::transformPoint(modelView, position));
+    }
+    if(meshPick_->box) {
+        float left=0,right=0,top=0,bottom=0;bool visible=false;
+        for(const auto index:indices) {
+            const auto& p=positions[index];
+            if(p.z>=-nearPlane||p.z<=-sceneFarClip_)continue;
+            const float x=float((1.0f-p.x*projection[0]/p.z)*viewport.width/(2.0*scale));
+            const float y=float((1.0f+p.y*projection[5]/p.z)*viewport.height/(2.0*scale));
+            if(!visible) {left=right=x;top=bottom=y;visible=true;}
+            else {left=std::min(left,x);right=std::max(right,x);top=std::min(top,y);bottom=std::max(bottom,y);}
+        }
+        const auto& box=*meshPick_->box;
+        if(visible&&right>=box.GetLeft()&&left<=box.GetRight()&&bottom>=box.GetTop()&&top<=box.GetBottom())
+            meshPick_->owners.insert(*submission.lightOwner);
+        return;
     }
     bool hit = false;
     const bool clockwise = model::transformHandedness(modelView) < 0.0f;
@@ -4187,6 +4319,10 @@ void ModelCanvas::considerMeshPick(const render::MeshSubmission& submission) {
 }
 
 void ModelCanvas::onKey(wxKeyEvent& event) {
+    if(areaObjectPress_||(meshPick_&&meshPick_->areaEditor)) {
+        if(event.GetKeyCode()==WXK_ESCAPE)cancelAreaObjectPress();
+        return;
+    }
     if(walkmeshDrag_) {if(event.GetKeyCode()==WXK_ESCAPE)cancelWalkmeshStroke();return;}
     if(polygonDrawing_||polygonDrag_) {
         if(event.GetEventType()==wxEVT_KEY_DOWN) {
@@ -4219,6 +4355,7 @@ void ModelCanvas::onKey(wxKeyEvent& event) {
 }
 
 void ModelCanvas::onFocusLost(wxFocusEvent& event) {
+    cancelAreaObjectPress();
     cancelWalkmeshStroke();
     if(polygonDrag_)cancelAreaPolygon();
     cancelAreaGizmo();
@@ -4228,6 +4365,7 @@ void ModelCanvas::onFocusLost(wxFocusEvent& event) {
 }
 
 void ModelCanvas::onCaptureLost(wxMouseCaptureLostEvent&) {
+    cancelAreaObjectPress();
     cancelWalkmeshStroke();
     if(polygonDrag_)cancelAreaPolygon();
     cancelAreaGizmo();
