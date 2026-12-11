@@ -207,7 +207,8 @@ bool SkinMaterialPass::draw(g::Api& a,const model::Mesh& mesh,const model::Defor
         auto& target=state.fixedTextureUnits[unit];
         if(p.material.engineHardware.cubeMap)target.enabled[1]=cube;
         target.enabled[2]=false;target.enabled[cube?1:0]=true;
-        a.ActiveTexture(g::Texture0+unit);a.BindTexture(cube?g::TextureCube:g::Texture2D,texture);a.Enable(cube?g::TextureCube:g::Texture2D);a.ActiveTexture(g::Texture0);return true;};
+        a.ActiveTexture(g::Texture0+unit);enabled(a,g::TextureCube,cube);
+        a.BindTexture(cube?g::TextureCube:g::Texture2D,texture);a.Enable(cube?g::TextureCube:g::Texture2D);a.ActiveTexture(g::Texture0);return true;};
     const auto blend=[&](g::Enum src,g::Enum dst){a.BlendFuncSeparate(src,dst,src,dst);};
     const auto draw=[&](){
         if(p.material.engineGame==material::EngineMaterialGame::Kotor1){static constexpr g::Enum modes[]={0,1,3,4,5,6,7,8,9,2};for(const auto& batch:batches){a.DrawElements(modes[batch.primitive],static_cast<g::Size>(batch.indexCount),g::UnsignedInt,reinterpret_cast<const void*>(batch.firstIndex*sizeof(std::uint32_t)));++calls;}}

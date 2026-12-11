@@ -393,6 +393,9 @@ RuntimeMaterial evaluateEnginePartTriMeshMaterial(
     result.renderPath=selection.path;
     result.engineWaterAlpha=selection.waterAlpha;
     result.useLightmap=triMeshRenderPathUsesLightmap(selection.path);
+    // RenderEMBM selects its lightmapped base pass independently of GetRenderPath.
+    if(game==EngineMaterialGame::Kotor1 && selection.path==TriMeshRenderPath::EMBM)
+        result.useLightmap=selection.lightmap && inputs.enableLightmap;
     result.useBumpMap=triMeshRenderPathUsesBumpMap(selection.path);
     result.useEnvironmentMap=triMeshRenderPathUsesEnvironmentMap(selection.path);
     auto hardware=inputs.engineHardware;

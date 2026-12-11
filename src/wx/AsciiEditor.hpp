@@ -63,6 +63,7 @@ public:
     const std::vector<std::filesystem::path>& replacementInputs() const noexcept { return replacementInputs_; }
     void editControllers(const model::Model& model, std::size_t nodeIndex);
     void editModel(const model::Model& model);
+    void setHeaderResref(const std::string& name);
     void renameTexture();
     void exportTextureList();
 

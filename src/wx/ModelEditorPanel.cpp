@@ -1,6 +1,7 @@
 #include <model/AsciiModel.hpp>
 #include <model/AsciiExport.hpp>
 #include <model/PackedExport.hpp>
+#include <model/PackedLayout.hpp>
 #include "wx/ModelEditorPanel.hpp"
 
 #include "wx/ModelCanvas.hpp"
@@ -111,6 +112,7 @@ enum CommandId {
     ID_ControllerProperties,
     ID_CollisionCompanions,
     ID_ModelProperties,
+    ID_HeaderResref,
     ID_RenameTexture,
     ID_ExportTextures,
     ID_AdvancedSettings,
@@ -422,6 +424,17 @@ public:
         tree_->SetToolTip("Select a node to edit it. Ctrl-click adds or removes nodes; Shift-click selects a range.");
         auto* detailsPanel = new wxPanel(inspector);
         auto* detailsLayout = new wxBoxSizer(wxVERTICAL);
+        auto* headerRow = new wxBoxSizer(wxHORIZONTAL);
+        headerRow->Add(new wxStaticText(detailsPanel, wxID_ANY, "Header ResRef:"), 0,
+            wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        headerResref_ = new wxTextCtrl(detailsPanel, wxID_ANY, wxEmptyString, wxDefaultPosition,
+            wxDefaultSize, wxTE_READONLY);
+        headerRow->Add(headerResref_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, FromDIP(5));
+        editHeaderResref_ = new wxButton(detailsPanel, wxID_ANY, "Edit...", wxDefaultPosition,
+            wxDefaultSize, wxBU_EXACTFIT);
+        editHeaderResref_->SetToolTip("Change the model's internal header resref.");
+        headerRow->Add(editHeaderResref_, 0, wxALIGN_CENTER_VERTICAL);
+        detailsLayout->Add(headerRow, 0, wxEXPAND | wxALL, FromDIP(5));
         detailedDiagnostics_ = new wxCheckBox(detailsPanel, wxID_ANY, "Detailed diagnostics");
         editNode_ = new wxButton(detailsPanel, wxID_ANY, "Edit Selected Node...");
         editNode_->SetToolTip("Edit the selected node's properties.");
@@ -516,6 +529,10 @@ public:
         updateEditingControls();
         detailedDiagnostics_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
             updateDetails(selectedNode_);
+        });
+        editHeaderResref_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+            wxCommandEvent command(wxEVT_MENU, ID_HeaderResref);
+            ProcessWindowEvent(command);
         });
         editNode_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
             wxCommandEvent command(wxEVT_MENU,canSaveBinaryWorkingCopy() ? ID_SaveBinaryWorkingCopy : ID_NodeProperties);
@@ -679,6 +696,10 @@ public:
     bool canSaveBinaryWorkingCopy() const {
         return resourceSnapshot_ && asciiEditor_ && !document_->sourceModel().asciiBuilt &&
             canvas_->areaScene().empty() && !asciiEditor_->modified();
+    }
+    bool canEditHeaderResref() const {
+        return asciiEditor_ && canvas_->areaScene().empty() &&
+            (asciiEditor_->previewCurrent() || canEditBinaryFile() || canSaveBinaryWorkingCopy());
     }
     bool canEditBinaryMesh() const {
         return canEditBinaryNode() && document_->model().nodes[*selectedNode_].mesh;
@@ -899,6 +920,8 @@ public:
 
 private:
     void updateEditingControls() {
+        headerResref_->ChangeValue(wxui::toWx(document_->sourceModel().name));
+        editHeaderResref_->Enable(canEditHeaderResref());
         editNode_->Enable(canSaveBinaryWorkingCopy() || canEditNode() || canEditBinaryNode());
         editNode_->SetLabel(canSaveBinaryWorkingCopy() ? "Save Binary Working Copy..." :
             canEditBinaryNode() ? canEditBinaryMesh() ? "Edit Binary Mesh..." : "Edit Node Transform..." : "Edit Selected Node...");
@@ -1939,6 +1962,8 @@ private:
     wxTextCtrl* details_{};
     wxCheckBox* detailedDiagnostics_{};
     wxButton* editNode_{};
+    wxTextCtrl* headerResref_{};
+    wxButton* editHeaderResref_{};
     wxButton* editVertices_{};
     wxButton* editControllers_{};
     wxButton* effects_{};
@@ -2073,6 +2098,7 @@ public:
             if (!activateResource(document->identity())) {
                 addDocument(std::move(document),installationSession,combined);
                 activePage()->setResourceCapture(std::move(resources));
+                warnHeaderResref();
             }
             settings_.addRecentFile(path);
             return true;
@@ -2102,6 +2128,7 @@ public:
             addDocument(std::move(document));
             activePage()->setResourceCapture(std::move(resources));
             activePage()->setResourceSnapshot(std::move(resource));
+            warnHeaderResref();
             return true;
         } catch (const std::exception& error) {
             wxui::showError(this, error);
@@ -2160,6 +2187,95 @@ public:
     }
 
 private:
+    std::string headerFilenameResref() const {
+        const auto& document = activePage()->document();
+        const auto path = document.path().empty()
+            ? neoshared::pathFromUtf8(document.title()) : document.path();
+        return document.sourceModel().asciiBuilt ? conversionFileStem(path) : modelFileStem(path);
+    }
+
+    bool setHeaderResref(std::string name, bool matchFilename = false) {
+        try {
+            const auto validateName = [](const std::string& value) {
+                if (value.empty() || value.size() > 31 ||
+                    value.find_first_of("\r\n\0", 0, 3) != std::string::npos)
+                    throw std::runtime_error("A header resref must contain 1-31 bytes, without line breaks or NUL characters.");
+            };
+            validateName(name);
+            auto* page = activePage();
+            if (page->asciiEditor()->ready()) {
+                page->asciiEditor()->setHeaderResref(name);
+                return true;
+            }
+            if (page->canSaveBinaryWorkingCopy()) {
+                if (!saveBinaryWorkingCopy()) return false;
+                page = activePage();
+                if (matchFilename) name = headerFilenameResref();
+                validateName(name);
+            }
+            const auto path = page->document().path();
+            auto inputs = page->document().openPaths();
+            inputs.erase(std::remove_if(inputs.begin(), inputs.end(), [&](const auto& input) {
+                return neoshared::sameResourcePath(input, path);
+            }), inputs.end());
+            checkOutputs({path}, inputs);
+            const auto resources = page->document().resourceResolver();
+            const auto selection = page->selectedPackedOffsets();
+            auto document = std::make_unique<ModelDocument>();
+            std::vector<std::uint8_t> bytes;
+            if (!runJob("Updating model header", [&](const auto& job) {
+                auto source = readModelFileSource(path, job);
+                const auto layout = model::inspectPackedLayout(source.resource.bytes, {}, job);
+                // Preserve the file layout, including raw payload inputs.
+                // Only the 32-byte header name changes; no recompilation.
+                const auto nameOffset = layout.payloadOffset + 8u;
+                auto& data = source.resource.bytes;
+                std::fill(data.begin() + nameOffset, data.begin() + nameOffset + 32u, 0);
+                std::copy(name.begin(), name.end(), data.begin() + nameOffset);
+                bytes = data;
+                source.mod = modFolder_;
+                document->openFile(std::move(source), resources, job);
+            })) return false;
+            neoshared::texture::writeFileBytes(path, bytes);
+            addDocument(std::move(document), page->resourceSession(), resources, page, true);
+            activePage()->selectPackedNodes(selection, selection.empty() ? std::nullopt : std::optional{*selection.begin()});
+            setModuleStatusText("Header resref saved: " + wxui::toWx(name), 0);
+            return true;
+        } catch (const std::exception& error) {
+            wxui::showError(this, error);
+            return false;
+        }
+    }
+
+    void editHeaderResref() {
+        const auto* page = activePage();
+        wxTextEntryDialog dialog(this,
+            page->asciiEditor()->ready()
+                ? "Header resref (without .mdl). The change is an undoable ASCII edit."
+                : page->canSaveBinaryWorkingCopy()
+                    ? "Header resref (without .mdl). Choose a working file to save the archive model."
+                    : "Header resref (without .mdl). The change is saved to this MDL file.",
+            "Edit Header ResRef", wxui::toWx(page->document().sourceModel().name));
+        if (dialog.ShowModal() == wxID_OK &&
+            wxui::toStd(dialog.GetValue()) != page->document().sourceModel().name)
+            setHeaderResref(wxui::toStd(dialog.GetValue()));
+    }
+
+    void warnHeaderResref() {
+        const auto* page = activePage();
+        if (!page->document().hasModelOwner()) return;
+        const auto expected = headerFilenameResref();
+        const auto& actual = page->document().sourceModel().name;
+        if (wxui::toWx(expected).CmpNoCase(wxui::toWx(actual)) == 0) return;
+        wxMessageDialog warning(this,
+            "Warning: MDL header resref and name must match or they will cause crashes in various versions of the game.",
+            "MDL Header ResRef Mismatch", wxYES_NO | wxNO_DEFAULT | wxICON_WARNING);
+        warning.SetExtendedMessage("Filename: " + wxui::toWx(page->document().title()) +
+            "\nHeader resref: " + wxui::toWx(actual));
+        warning.SetYesNoLabels("Fix This", "Ignore");
+        if (warning.ShowModal() == wxID_YES) setHeaderResref(expected, true);
+    }
+
     void checkOutputs(const std::vector<std::filesystem::path>& paths,
                       const std::vector<std::filesystem::path>& inputs) const {
         neoshared::checkResourceOutputs(paths, inputs);
@@ -3517,6 +3633,7 @@ private:
         edit->Append(ID_ControllerProperties, "Selected Node Controller Properties...", "Edit binary mesh opacity/glow, or ASCII node controllers and animation keys.");
         edit->Append(ID_CollisionCompanions, "Collision Companions...", "Edit PWK, door DWK states and room WOK geometry, hooks and links.");
         edit->Append(ID_ModelProperties, "Model Properties...", "Choose the animation root and head link.");
+        edit->Append(ID_HeaderResref, "Header ResRef...", "Change the model's internal header resref.");
         edit->Append(ID_RenameTexture, "Rename Texture Throughout Model...", "Change matching texture references in this model.");
         bar->Append(edit, "&Edit");
 
@@ -4447,6 +4564,7 @@ private:
                 compareBinaryFiles(this,[this](const wxString& title,const auto& work) {return runJob(title,work);});return;
             case ID_CollisionCompanions: activePage()->asciiEditor()->editCollisions(activePage()->document().sourceModel()); return;
             case ID_ModelProperties: activePage()->asciiEditor()->editModel(activePage()->document().sourceModel()); return;
+            case ID_HeaderResref: editHeaderResref(); return;
             case ID_RenameTexture: activePage()->asciiEditor()->renameTexture(); return;
             case ID_ExportTextures: activePage()->asciiEditor()->exportTextureList(); return;
             case ID_AdvancedSettings: showAdvancedSettings(); return;
@@ -4646,6 +4764,7 @@ private:
         enableModuleCommand(ID_SceneEffects,active&&active->document().isOpen());
         enableModuleCommand(ID_CollisionCompanions,editor&&editor->previewCurrent()&&!area);
         enableModuleCommand(ID_ModelProperties,editor&&editor->previewCurrent()&&!area);
+        enableModuleCommand(ID_HeaderResref,active&&active->canEditHeaderResref());
         enableModuleCommand(ID_RenameTexture,editor&&editor->previewCurrent()&&!area);
         enableModuleCommand(ID_ExportTextures,editor&&editor->previewCurrent()&&!area);
         const bool modelPreview = active && active->document().hasModelOwner() && !area;

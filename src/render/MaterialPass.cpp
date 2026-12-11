@@ -173,7 +173,7 @@ void EngineMaterialState::finishFragmentCommand(unsigned command,bool kotor1) {
         disableFragmentProgram();
         for(unsigned unit=1;unit<=3;++unit) {
             fixedTextureUnits[unit].enabled[0]=false;
-            if(!kotor1||unit!=3)fixedTextureUnits[unit].enabled[1]=false;
+            fixedTextureUnits[unit].enabled[1]=false;
         }
         break;
     case 32:

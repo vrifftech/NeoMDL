@@ -194,7 +194,7 @@ const std::string& lightmapBumpVertex(bool specular) {
     }();
     return sources[specular?1:0];
 }
-const std::string& lightmapBumpFragment(bool specular,model::FogMode fog) {
+const std::string& lightmapBumpFragment(bool specular) {
     static const std::array<std::string,2> sources=[] {
         std::array<std::string,2> result;
         for(unsigned specular=0;specular<2;++specular) {
@@ -206,7 +206,8 @@ const std::string& lightmapBumpFragment(bool specular,model::FogMode fog) {
                 "TEX base, fragment.texcoord[3], texture[3], 2D;\n"
                 "MAD normal.xyz, normal, 2.0, -1.0;\nMAD direction.xyz, direction, 2.0, -1.0;\n"
                 "DP3_SAT amount.x, normal, direction;\n"
-                "MUL_SAT value.rgb, fragment.color.secondary, lightColor;\n";
+                "MOV_SAT value.rgb, lightColor;\n"
+                "MUL_SAT value.rgb, fragment.color.secondary, value;\n";
             if(specular)result[specular]+=
                 "MUL lightmap.rgb, lightmap, base;\n"
                 "MAD_SAT lightmap.rgb, fragment.color.primary, base, lightmap;\n"
@@ -219,7 +220,8 @@ const std::string& lightmapBumpFragment(bool specular,model::FogMode fog) {
         }
         return result;
     }();
-    return fogFragment(sources[specular?1:0],fog);
+    // Both K1 lightmapped bump helpers disable fog until after their draws.
+    return sources[specular?1:0];
 }
 }
 std::vector<EngineRigidVertex> engineRigidVertices(const model::Mesh& mesh,const model::DeformedMesh* pose) {
@@ -282,7 +284,8 @@ bool K1MaterialPass::prepare(g::Api& a,const MeshDrawParameters& p,std::string& 
         const auto lights=bumpBaseLights(p);
         if(p.material.useLightmap&&!p.skinBumpLights.empty())
             return i.program(a,VP,i.lightProgram(lightmapBumpVertex(selectedPath(p)==Path::LightMappedBumpSpecular),lights.data(),lights.size()),error)&&
-                i.program(a,FP,lightmapBumpFragment(selectedPath(p)==Path::LightMappedBumpSpecular,p.fog.mode),error);
+                (p.material.engineHardware.atiFragmentShaders ||
+                 i.program(a,FP,lightmapBumpFragment(selectedPath(p)==Path::LightMappedBumpSpecular),error));
         if(p.material.engineGame==material::EngineMaterialGame::Kotor1)
             return i.program(a,VP,i.lightProgram(path==Path::NormalMapped?k1_programs::Normal:k1_programs::Bump,
                 lights.data(),lights.size()),error)&&i.program(a,FP,k1BumpFragment(p),error);
@@ -349,7 +352,10 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
     const auto bind=[&](unsigned unit,bool cube,g::UInt texture,bool repeat){if(repeat&&texture&&p.rebindEngineTexture){texture=p.rebindEngineTexture(texture,error);if(!texture)return false;}state.bind(unit,cube,texture);auto& target=state.fixedTextureUnits[unit];
         if(p.material.engineHardware.cubeMap)target.enabled[1]=cube;
         target.enabled[2]=false;target.enabled[cube?1:0]=texture!=0;
-        a.ActiveTexture(g::Texture0+unit);a.BindTexture(cube?g::TextureCube:g::Texture2D,texture);enabled(a,cube?g::TextureCube:g::Texture2D,texture!=0);a.ActiveTexture(g::Texture0);return true;};
+        a.ActiveTexture(g::Texture0+unit);
+        // AurTextureBindTID disables cube sampling before binding a 2D texture.
+        enabled(a,g::TextureCube,cube);
+        a.BindTexture(cube?g::TextureCube:g::Texture2D,texture);enabled(a,cube?g::TextureCube:g::Texture2D,texture!=0);a.ActiveTexture(g::Texture0);return true;};
     const auto fp=[&](std::string_view program){const auto id=i.program(a,FP,program,error);if(!id)return false;x.BindProgramARB(FP,id);i.setLocalParameters(FP,id,0,state.fragmentConstants.data(),state.fragmentConstants.size());a.Enable(FP);if(selectedPath(p)!=Path::NV1xEMLM||p.material.engineHardware.atiFragmentShaders)state.bindFragmentProgram(program);return true;};
     const auto draw=[&](){
         if(p.material.engineGame==material::EngineMaterialGame::Kotor2) {
@@ -379,6 +385,14 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
     const g::UInt slots[]={0,2,8,9,12,13,14};const g::Int sizes[]={3,3,2,2,3,3,3};const std::size_t offsets[]={offsetof(EngineRigidVertex,position),offsetof(EngineRigidVertex,normal),offsetof(EngineRigidVertex,uv0),offsetof(EngineRigidVertex,uv1),offsetof(EngineRigidVertex,basis4),offsetof(EngineRigidVertex,basis5),offsetof(EngineRigidVertex,basis6)};
     const auto attributes=[&](){for(unsigned n=0;n<7;++n){a.EnableVertexAttribArray(slots[n]);a.VertexAttribPointer(slots[n],sizes[n],g::Float,0,sizeof(EngineRigidVertex),reinterpret_cast<const void*>(offsets[n]));}const float current[]={0,0,0,1};a.VertexAttrib4fv(10,current);a.VertexAttrib4fv(11,current);};
     const auto cleanup=[&](){state.finishFragmentCommand(0,true);a.Disable(FP);x.BindProgramARB(FP,0);for(unsigned unit=0;unit<4;++unit){state.bind(unit,false,0);a.ActiveTexture(g::Texture0+unit);a.BindTexture(g::Texture2D,0);}a.ActiveTexture(g::Texture0);};
+    const auto disableBump=[&](){
+        state.finishFragmentCommand(13,true);a.Disable(FP);
+        if(!p.material.engineHardware.atiFragmentShaders) {
+            // NVIDIA DisableCombiners also clears environment texgen and flags.
+            state.fixedTextureUnits[1].texgenEnabled={};
+            state.fixedEnvironmentMap=state.fixedSecondTexture=false;
+        }
+    };
     // PartTriMesh::Mat's first Bind precedes the helper's command-specific binds.
     if(!bind(0,false,p.diffuseTexture,false))return false;
     x.TexEnvi(0x2300,0x2200,0x2100);
@@ -482,10 +496,20 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
             attributes();a.Enable(g::Blend);a.Disable(g::AlphaTest);a.Disable(Fog);blend(g::One,g::Zero);
             if(p.material.engineWaterAlpha==1.0f){
                 if(!vp(litStandard(i,p)))return false;
-                if(p.material.useLightmap&&p.lightmapTexture){if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(selectedLightmapFragment(p,model::FogMode::Disabled)))return false;}
+                const bool lightmapped=p.diffuseTexture&&p.material.useLightmap&&p.lightmapTexture;
+                if(lightmapped){
+                    state.fixedSecondTexture=true;
+                    if(!bind(0,false,p.diffuseTexture,true)||!bind(1,p.lightmapCube,p.lightmapTexture,true)||!fp(selectedLightmapFragment(p,model::FogMode::Disabled)))return false;
+                }
                 else {cleanup();if(!bind(0,false,p.diffuseTexture,true))return false;}
-                draw();state.disableFragmentProgram();a.Disable(FP);
+                draw();
+                if(lightmapped){
+                    state.finishFragmentCommand(32,true);
+                    a.ActiveTexture(g::Texture1);a.Disable(g::Texture2D);a.Disable(g::TextureCube);a.ActiveTexture(g::Texture0);
+                }
+                state.disableFragmentProgram();a.Disable(FP);
             }
+            const auto reflectionTextureState=state.fixedTextureUnits;
             // Command29 binds normalization cubes only in the ATI dispatcher.
             // NVIDIA passes the interpolated basis and eye vector directly
             // to DOT_PRODUCT_REFLECT_CUBE_MAP, with the environment on unit3.
@@ -498,9 +522,19 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
             if(p.material.engineWaterAlpha<1.0f){state.fragmentConstants[0]={{1,1,1,p.material.engineWaterAlpha}};blend(g::SrcAlpha,g::OneMinusSrcAlpha);}
             else blend(0x0305,g::One);
             if(!vp(k1_programs::shinyVertex(ati))||!fp(shinyFragment(p)))return false;
-            draw();cleanup();
+            draw();cleanup();disableBump();
             if(p.fog.mode!=model::FogMode::Disabled){enabled(a,Fog,true);blend(g::SrcAlpha,g::OneMinusSrcAlpha);if(!vp(k1_programs::StandardFog)||!fp(skin_programs::FogFragment))return false;
             draw();}
+            // RenderEMBM's GL_ENABLE_BIT pop restores enables, not bindings.
+            for(unsigned unit=0;unit<state.fixedTextureUnits.size();++unit) {
+                state.fixedTextureUnits[unit].enabled=reflectionTextureState[unit].enabled;
+                state.fixedTextureUnits[unit].texgenEnabled=reflectionTextureState[unit].texgenEnabled;
+            }
+            if(!ati) {
+                // The final NVIDIA command0 disables unit1 again.
+                state.fixedTextureUnits[1].enabled[0]=state.fixedTextureUnits[1].enabled[1]=false;
+                state.fixedTextureUnits[1].texgenEnabled={};
+            }
             cleanup();a.Enable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
         }else if(path==Path::LightMappedBumpSpecular || path==Path::LightMappedBumpDiffuse ||
                  path==Path::BumpMapped || path==Path::NormalMapped) {
@@ -510,6 +544,12 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
             const bool combined=p.material.useLightmap&&!p.skinBumpLights.empty();
             const bool k1=p.material.engineGame==material::EngineMaterialGame::Kotor1;
             const bool normal=k1&&path==Path::NormalMapped;
+            // The specular helper reads its restore flag after disabling alpha testing.
+            const bool restoreAlphaTest=p.material.alphaTest&&(!k1||path!=Path::LightMappedBumpSpecular);
+            // K1's ATI dispatcher has no cases for lightmapped bump commands
+            // 8/9. It leaves Mat's diffuse binding and fixed fragment stage intact.
+            const bool atiLightmap=combined&&p.material.engineHardware.atiFragmentShaders;
+            if(combined)a.Disable(Fog);
             if(k1) {
                 a.Disable(g::AlphaTest);blend(g::SrcAlpha,g::OneMinusSrcAlpha);
             } else if(!combined) {
@@ -522,7 +562,9 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
                 a.BlendFuncSeparate(g::One,g::One,g::Zero,g::One);
                 x.Fogfv(0x0b66,zero.data());
             }
-            if(normal) {
+            if(atiLightmap) {
+                a.Disable(FP);
+            } else if(normal) {
                 if(!bind(0,false,p.diffuseTexture,true)||!bind(1,false,p.bumpTexture,true)||
                    !bind(2,true,normalization,false)||!bind(3,true,normalization,false))return false;
             } else if(!bind(0,false,p.bumpTexture,true) || !bind(1,true,normalization,false) ||
@@ -547,14 +589,27 @@ bool K1MaterialPass::draw(g::Api& a,const model::Mesh& mesh,const MeshDrawParame
                 state.fragmentConstants[0][3]=state.fragmentConstants[1][3]=1;
                 const auto& vertex=combined?i.lightProgram(lightmapBumpVertex(path==Path::LightMappedBumpSpecular),baseLights.data(),baseLights.size()):
                     k1?i.lightProgram(normal?k1_programs::Normal:k1_programs::Bump,baseLights.data(),baseLights.size()):bumpVertex;
-                const auto& fragment=combined?lightmapBumpFragment(path==Path::LightMappedBumpSpecular,p.fog.mode):
-                    k1?k1BumpFragment(p):fixedFogFragment(FixedFragment::Bump,p.fog.mode);
-                if(!vp(vertex)||!fp(fragment))return false;
+                if(!vp(vertex))return false;
+                if(!atiLightmap) {
+                    const auto& fragment=combined?lightmapBumpFragment(path==Path::LightMappedBumpSpecular):
+                        k1?k1BumpFragment(p):fixedFogFragment(FixedFragment::Bump,p.fog.mode);
+                    if(!fp(fragment))return false;
+                }
                 draw();
-                if(k1&&p.material.alphaTest)a.Enable(g::AlphaTest);
+                if(k1&&restoreAlphaTest)a.Enable(g::AlphaTest);
             }
-            x.Fogfv(0x0b66,fog);cleanup();a.Disable(VP);
-            enabled(a,g::AlphaTest,p.material.alphaTest);
+            x.Fogfv(0x0b66,fog);
+            if(k1) {
+                if(combined)state.finishFragmentCommand(32,true);
+                disableBump();
+                if(combined) {
+                    cleanup();
+                    // Only the diffuse helper restores Texture0 after command0.
+                    if(path==Path::LightMappedBumpDiffuse&&!bind(0,false,p.diffuseTexture,true))return false;
+                }
+            } else cleanup();
+            a.Disable(VP);
+            enabled(a,g::AlphaTest,restoreAlphaTest);
         }
     }
 

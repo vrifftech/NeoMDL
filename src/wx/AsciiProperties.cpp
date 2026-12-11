@@ -218,6 +218,25 @@ void AsciiEditor::recalculateNormals(const model::Model& asset, std::size_t node
     })) replaceText(recalculated);
 }
 
+void AsciiEditor::setHeaderResref(const std::string& name) {
+    SourceText source(text());
+    std::optional<std::size_t> declaration;
+    for (std::size_t line = 0; line < source.lines.size(); line = source.nextRecord(line)) {
+        const auto command = source.lines[line].find_first_not_of(" \t");
+        if (command != std::string::npos && source.lines[line].compare(command, 8, "newmodel") == 0 &&
+            (command + 8 == source.lines[line].size() ||
+             source.lines[line].find_first_of(" =\r", command + 8) == command + 8))
+            declaration = line;
+    }
+    if (!declaration) throw std::runtime_error("The ASCII source has no editable newmodel declaration.");
+    // Only newmodel sets the header name. Node names and animation roots
+    // belong to the model's hierarchy and must keep their existing identities.
+    auto& line = source.lines[*declaration];
+    line = line.substr(0, line.find_first_not_of(" \t")) + "newmodel " + name +
+        (!line.empty() && line.back() == '\r' ? "\r" : "");
+    replaceText(source.text());
+}
+
 void AsciiEditor::editModel(const model::Model& asset) {
     SourceText source(text());
     const bool identities = advanced_ && (!asset.asciiBuilt || asset.nodes.front().asciiIdentity);
